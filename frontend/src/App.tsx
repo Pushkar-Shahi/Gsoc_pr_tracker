@@ -515,7 +515,7 @@ export function App() {
           <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 pb-28 sm:px-8 md:pb-12">
             {api.isStaticDemo() && (
               <p className="mb-4 rounded-lg border border-line bg-warn-soft px-4 py-2 text-sm">
-                Demo copy: what you see is sample data, and nothing is saved to a server.
+                Demo copy: nothing is saved to a server, and some of what you see is sample data.
               </p>
             )}
             <Suspense fallback={<TabLoadingSkeleton />}>
