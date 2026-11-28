@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.models import Task, Issue, Repository, PlatformSettings, AuditLog
 from app.services.github_client import GitHubClient
-from app.services.discovery_service import DiscoveryService
+from app.services.discovery_service import DiscoveryService, retire_issue
 from app.services.queue_service import queue_service
 from app.services.availability_inspector import AvailabilityInspector
 
@@ -177,9 +177,12 @@ async def reconcile_tasks_on_startup(session_factory: async_sessionmaker):
                     logger.info(f"Reconciling task {task.id}: Checking interrupted PUBLISHING state against GitHub.")
                     if task.pr_number:
                         task.workflow_state = "PR_CREATED"
-                    else:
+                    elif (task.validation_results or {}).get("passed"):
                         task.workflow_state = "READY_TO_PUBLISH"
-                        task.blocked_reason = "PR publication was interrupted. Validation cleared; ready to publish."
+                        task.blocked_reason = "PR publication was interrupted. Checks had passed; ready to publish."
+                    else:
+                        task.workflow_state = "READY_FOR_VALIDATION"
+                        task.blocked_reason = "PR publication was interrupted. Run the checks before publishing."
                     reconciled_count += 1
 
                 # Case 3: Reconcile local worktree directory
@@ -273,18 +276,16 @@ async def reconcile_inbox_issues_upstream(
 
                 # 1. Check if closed upstream or is itself a PR
                 if upstream_state != "open" or is_pr:
-                    await db.delete(issue)
+                    purged_count += await retire_issue(db, issue, "Closed on GitHub", state=upstream_state if upstream_state != "open" else "closed")
                     reconciled_closed += 1
-                    purged_count += 1
-                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} hard-deleted (closed/PR upstream).")
+                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} is no longer free (closed/PR upstream).")
                     continue
 
                 # 2. Check if assigned upstream
                 if len(upstream_assignees) > 0:
-                    await db.delete(issue)
+                    purged_count += await retire_issue(db, issue, "Assigned on GitHub", assignees=upstream_assignees, availability_status="ASSIGNED")
                     reconciled_closed += 1
-                    purged_count += 1
-                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} hard-deleted (assigned upstream).")
+                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} is no longer free (assigned upstream).")
                     continue
 
                 # 3. Check maintainer reservation
@@ -293,29 +294,26 @@ async def reconcile_inbox_issues_upstream(
                     fresh.get("body", "")
                 )
                 if is_reserved:
-                    await db.delete(issue)
+                    purged_count += await retire_issue(db, issue, "Reserved for maintainers", is_reserved=True, availability_status="RESERVED")
                     reconciled_closed += 1
-                    purged_count += 1
-                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} hard-deleted (maintainer reserved).")
+                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} is no longer free (maintainer reserved).")
                     continue
 
                 # 4. Check explicit PR closure or submission intent in issue text
                 full_text = f"{fresh.get('title', '')}\n{fresh.get('body', '')}"
                 has_pr_pattern, pr_reason = AvailabilityInspector.detect_pr_intent_or_closure(full_text)
                 if has_pr_pattern:
-                    await db.delete(issue)
+                    purged_count += await retire_issue(db, issue, "The issue says a pull request exists", availability_status="PR_OPEN")
                     reconciled_closed += 1
-                    purged_count += 1
-                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} hard-deleted ({pr_reason}).")
+                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} is no longer free ({pr_reason}).")
                     continue
 
                 # 5. Check live linked PRs that will close this issue
                 linked_prs = await gh.get_issue_linked_prs(owner, repo, issue.issue_number)
                 if linked_prs and len(linked_prs) > 0:
-                    await db.delete(issue)
+                    purged_count += await retire_issue(db, issue, "A pull request is already open", has_open_pr=True, linked_prs=linked_prs, linked_pr_count=len(linked_prs), availability_status="PR_OPEN")
                     reconciled_closed += 1
-                    purged_count += 1
-                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} hard-deleted (has active PR #{linked_prs[0]['number']}).")
+                    logger.info(f"Issue {owner}/{repo}#{issue.issue_number} is no longer free (has active PR #{linked_prs[0]['number']}).")
                     continue
 
                 # Issue is pristine: 0 assignees, 0 open PRs, not reserved
@@ -343,7 +341,8 @@ async def reconcile_inbox_issues_upstream(
                     Issue.is_reserved == True,
                     Issue.availability_status != "AVAILABLE"
                 ),
-                Issue.id.not_in(tasks_subquery)
+                Issue.id.not_in(tasks_subquery),
+                Issue.imported_by_user.is_not(True)
             )
             stale_res = await db.execute(stale_issues_stmt)
             stale_issues = stale_res.scalars().all()

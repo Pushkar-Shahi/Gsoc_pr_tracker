@@ -12,15 +12,15 @@ from sqlalchemy.orm import selectinload
 from app.db.database import get_db
 from app.models.models import Issue, Repository, Task, PlatformSettings, UserSettings
 from app.schemas.schemas import IssueRead, IssueListResponse, IssueImportRequest, IssueImportResponse
-from app.services.github_client import GitHubClient
+from app.services.github_client import GitHubClient, LinkedPrCheckError
 from app.services.ranking_service import RankingService
-from app.services.discovery_service import DiscoveryService
+from app.services.discovery_service import DiscoveryService, retire_issue
 from app.services.policy_inspector import PolicyInspector
 from app.services.availability_inspector import AvailabilityInspector
 from app.core.config import settings
 from app.core.entitlements import require_tier
 from app.core.gsoc_orgs import ALL_GSOC_OWNERS, FOCUS_GSOC_OWNERS, FOCUS_GSOC_ORGS, get_gsoc_info, is_gsoc_org, is_focus_gsoc_org
-from app.core.tenant import TenantContext, get_current_tenant, get_optional_tenant, is_admin_user
+from app.core.tenant import TenantContext, get_current_tenant, get_optional_tenant, is_admin_user, require_platform_admin
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,14 @@ async def list_issues(
     stmt = stmt.join(Repository)
 
     filters = []
+
+    # Leave out what this person removed from their own list
+    if ctx:
+        hidden = (await db.execute(
+            select(UserSettings.hidden_issue_ids).where(UserSettings.user_id == ctx.user.id)
+        )).scalar_one_or_none()
+        if hidden:
+            filters.append(Issue.id.not_in(hidden))
 
     # Filter by issue state (default "open")
     if state != "all":
@@ -234,11 +242,11 @@ async def list_issues(
             else:
                 issues_to_purge.append((issue, reason))
 
-        # Hard-delete any purged issues from DB so they never appear again
+        # Take them off the list for good, keeping any that carry someone's work
         if issues_to_purge:
             for p_issue, reason in issues_to_purge:
-                logger.info(f"Purging issue {p_issue.id} (#{p_issue.issue_number}) on the fly: {reason}")
-                await db.delete(p_issue)
+                logger.info(f"Issue {p_issue.id} (#{p_issue.issue_number}) is no longer free: {reason}")
+                await retire_issue(db, p_issue, reason or "No longer free to take")
             await db.commit()
 
         issues = clean_issues[:page_size]
@@ -530,7 +538,9 @@ async def add_org_by_url(
             if not item.get("repository_url"):
                 item["repository_url"] = f"https://api.github.com/repos/{full_name}"
             try:
-                await discovery._ingest_issue_item(item, language)
+                ingested = await discovery._ingest_issue_item(item, language)
+                if ingested:
+                    ingested.imported_by_user = True
                 imported_count += 1
             except Exception as e:
                 logger.warning(f"Error ingesting issue {item.get('number')}: {e}")
@@ -557,7 +567,9 @@ async def add_org_by_url(
             if not isinstance(item, dict):
                 continue
             try:
-                await discovery._ingest_issue_item(item, "Python")
+                ingested = await discovery._ingest_issue_item(item, "Python")
+                if ingested:
+                    ingested.imported_by_user = True
                 imported_count += 1
             except Exception as e:
                 logger.warning(f"Error ingesting org issue: {e}")
@@ -714,7 +726,10 @@ async def get_live_issue_availability(
     gh = GitHubClient(token=token)
     
     # 1. Probe for linked PRs
-    linked_prs = await gh.get_issue_linked_prs(owner, repo, issue.issue_number)
+    try:
+        linked_prs = await gh.get_issue_linked_prs(owner, repo, issue.issue_number)
+    except LinkedPrCheckError:
+        raise HTTPException(status_code=503, detail="Could not check GitHub just now. Try again in a few minutes.")
     
     # 2. Check maintainer reservation
     is_reserved, reservation_reason = AvailabilityInspector.detect_maintainer_reservation(
@@ -863,7 +878,9 @@ async def import_issue(
                 if isinstance(item, dict) and item.get("number"):
                     if not item.get("repository_url"):
                         item["repository_url"] = f"https://api.github.com/repos/{owner}/{repo_name}"
-                    await discovery._ingest_issue_item(item, repo_lang)
+                    ingested = await discovery._ingest_issue_item(item, repo_lang)
+                    if ingested:
+                        ingested.imported_by_user = True
         except Exception as e:
             logger.warning(f"Error ingesting supplementary repo issues: {e}")
     else:
@@ -953,7 +970,10 @@ async def import_issue(
         reasons.append(f"Issue is reserved for maintainer implementation: {reservation_reason}")
 
     # Condition: Linked Pull Requests Check (e.g. Debcode2006 on kornia#6621)
-    linked_prs = await gh.get_issue_linked_prs(owner, repo_name, issue_number)
+    try:
+        linked_prs = await gh.get_issue_linked_prs(owner, repo_name, issue_number)
+    except LinkedPrCheckError:
+        raise HTTPException(status_code=503, detail="Could not check GitHub just now. Try again in a few minutes.")
     has_open_pr = (len(linked_prs) > 0)
     conditions_checked["has_no_open_prs"] = not has_open_pr
     conditions_checked["linked_prs"] = linked_prs
@@ -1056,7 +1076,11 @@ async def import_issue(
     # Hard-delete from database if ineligible (has open PR, assigned, reserved, or closed)
     if not is_eligible or has_open_pr or not is_unassigned or is_reserved:
         if existing_issue:
-            await db.delete(existing_issue)
+            await retire_issue(
+                db, existing_issue, ineligibility_reason or "No longer free to take", state=issue_state,
+                assignees=assignees, has_open_pr=has_open_pr, linked_prs=linked_prs, linked_pr_count=len(linked_prs),
+                is_reserved=is_reserved, availability_status=availability_status,
+            )
             await db.commit()
         # Return preflight check report without persisting to database
         transient_issue = Issue(
@@ -1154,6 +1178,7 @@ async def import_issue(
         )
         db.add(target_issue)
 
+    target_issue.imported_by_user = True  # scans never remove an issue someone added by hand
     await db.commit()
     await db.refresh(target_issue)
 
@@ -1176,6 +1201,7 @@ async def import_issue(
 @router.post("/reconcile")
 async def reconcile_issues_endpoint(
     purge: bool = Query(False),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -1202,7 +1228,11 @@ async def reconcile_issues_endpoint(
 
 
 @router.post("/{issue_id}/complete")
-async def complete_issue(issue_id: str, db: AsyncSession = Depends(get_db)):
+async def complete_issue(
+    issue_id: str,
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db)
+):
     """
     Mark an issue as completed, removing it from the open eligible inbox.
     """
@@ -1233,18 +1263,22 @@ async def complete_issue(issue_id: str, db: AsyncSession = Depends(get_db)):
             "issue_number": 0
         }
 
-    issue.state = "closed"
-    issue.is_eligible = False
-    issue.ineligibility_reason = "Completed by contributor"
-    issue.github_closed_at = datetime.utcnow()
+    # The issue is shared by everyone, so completing it only changes this person's list and tasks.
+    user_settings = (
+        await db.execute(select(UserSettings).where(UserSettings.user_id == ctx.user.id))
+    ).scalar_one_or_none()
+    if not user_settings:
+        user_settings = UserSettings(user_id=ctx.user.id)
+        db.add(user_settings)
+    hidden = list(user_settings.hidden_issue_ids or [])
+    if issue.id not in hidden:
+        user_settings.hidden_issue_ids = [*hidden, issue.id]
 
-    # Update any associated task state to COMPLETED if not already submitted/resolved
     for task in (issue.tasks or []):
-        if task.workflow_state not in ["PR_SUBMITTED", "COMPLETED", "RESOLVED"]:
+        if task.tenant_id == ctx.organization.id and task.workflow_state not in ["PR_SUBMITTED", "COMPLETED", "RESOLVED"]:
             task.workflow_state = "COMPLETED"
 
     await db.commit()
-    await db.refresh(issue)
 
     repo_name = issue.repository.full_name if issue.repository else "repository"
     return {
@@ -1256,7 +1290,11 @@ async def complete_issue(issue_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/{issue_id}")
-async def delete_issue(issue_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_issue(
+    issue_id: str,
+    ctx: TenantContext = Depends(require_platform_admin),
+    db: AsyncSession = Depends(get_db)
+):
     """
     Delete or dismiss an issue entirely from the platform database.
     """
@@ -1276,7 +1314,10 @@ async def delete_issue(issue_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/clear-inbox")
-async def clear_inbox_issues(db: AsyncSession = Depends(get_db)):
+async def clear_inbox_issues(
+    ctx: TenantContext = Depends(require_platform_admin),
+    db: AsyncSession = Depends(get_db)
+):
     """
     Purges all issues that are not currently attached to an active task.
     Allows the user to clear all existing issues from the inbox.

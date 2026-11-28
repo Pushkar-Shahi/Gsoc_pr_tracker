@@ -21,21 +21,8 @@ class TenantContext:
     role: str
 
 def is_admin_user(ctx: Optional[TenantContext]) -> bool:
-    """Returns True if the authenticated user has superuser / platform admin privileges."""
-    if not ctx or not ctx.user:
-        return False
-    if getattr(ctx.user, "is_superuser", False):
-        return True
-    user_id = (getattr(ctx.user, "id", "") or "").lower()
-    username = (getattr(ctx.user, "github_username", "") or "").lower()
-    email = (getattr(ctx.user, "email", "") or "").lower()
-    if user_id in ("default-user", "admin", "admin-test"):
-        return True
-    if username in ("admin", "pushkar-shahi", "pushkar_shahi"):
-        return True
-    if email in ("riseinspirethrive2008@gmail.com", "shahi.pushkar2008@gmail.com", "admin@issuetopr.local"):
-        return True
-    return False
+    """Platform admin rights come only from the database flag, never from a name or email."""
+    return bool(ctx and ctx.user and getattr(ctx.user, "is_superuser", False))
 
 def _decode_claims_from_token(token: str) -> Optional[Dict[str, Any]]:
     """Decodes token payload, falling back to local decoding if decode_session_token is not yet implemented in security."""
@@ -253,3 +240,13 @@ async def get_optional_tenant(
         return await get_current_tenant(authorization=authorization, x_organization_id=x_organization_id, db=db)
     except HTTPException:
         return None
+
+
+async def require_platform_admin(ctx: TenantContext = Depends(get_current_tenant)) -> TenantContext:
+    """Gate for anything that runs on the server itself: clones, tests, git pushes, desktop apps."""
+    if not is_admin_user(ctx):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a platform administrator can run workspaces, tests or publishing on this server."
+        )
+    return ctx

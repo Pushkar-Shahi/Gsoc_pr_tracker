@@ -47,8 +47,8 @@ export const IssueDetailsModal: React.FC<IssueDetailsModalProps> = ({
       } else {
         setRecheckMessage('Verified: Issue is clean, unassigned, and open for contributions!');
       }
-    } catch {
-      setRecheckMessage('Could not connect to GitHub to re-verify.');
+    } catch (err: any) {
+      setRecheckMessage(`Could not check this issue again. ${err.message}`);
     } finally {
       setIsRechecking(false);
     }

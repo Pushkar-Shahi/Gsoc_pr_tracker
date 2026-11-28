@@ -27,6 +27,7 @@ class User(Base):
     avatar_url = Column(String(1024), nullable=True)
     is_active = Column(Boolean, default=True)
     is_superuser = Column(Boolean, default=False)
+    password_hash = Column(String(255), nullable=True)  # set only for email + password accounts
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -149,6 +150,7 @@ class Issue(Base):
     linked_pr_count = Column(Integer, default=0)
     linked_prs = Column(JSON, default=list)  # List of {number, title, html_url, author, author_avatar, state, created_at}
     is_reserved = Column(Boolean, default=False, index=True)
+    imported_by_user = Column(Boolean, default=False)  # added by hand: scans never remove it
     reservation_reason = Column(String(512), nullable=True)
     availability_status = Column(String(32), default="AVAILABLE", index=True)  # AVAILABLE, PR_OPEN, ASSIGNED, RESERVED
 
@@ -292,6 +294,7 @@ class UserSettings(Base):
     workspace_root = Column(String(1024), nullable=True)
     antigravity_app_path = Column(String(1024), nullable=True)
     discovery_filters = Column(JSON, default=dict)
+    hidden_issue_ids = Column(JSON, default=list)  # issues this person removed from their own list
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

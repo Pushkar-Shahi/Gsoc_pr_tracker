@@ -31,8 +31,6 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
   const [isClearing, setIsClearing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  if (!isOpen) return null;
-
   const unreadCount = logs.filter(l => !readLogIds.has(l.id)).length;
 
   const displayedLogs = useMemo(() => {
@@ -60,6 +58,9 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
     return 'default';
   });
 
+  // After every hook, so opening and closing keeps the same hooks.
+  if (!isOpen) return null;
+
   const requestNotificationPermission = async () => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
       try {
@@ -85,7 +86,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
         desc: log.details?.merged_at 
           ? `Successfully merged into default branch upstream.` 
           : 'Pull request successfully integrated into upstream project.',
-        tab: 'prs',
+        tab: 'work',
       };
     }
     if (action.includes('CHANGES_REQUESTED')) {
@@ -94,7 +95,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
         badgeBg: 'bg-neutral-900 border-white/30 text-white',
         title: log.details?.pr_number ? `Review Changes on PR #${log.details.pr_number}` : 'Maintainer Requested Changes ⚠️',
         desc: 'Maintainer requested feedback adjustments on your pull request.',
-        tab: 'prs',
+        tab: 'work',
       };
     }
     if (action.includes('PR_PUBLISHED')) {
@@ -103,7 +104,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
         badgeBg: 'bg-neutral-900 border-white/20 text-neutral-200',
         title: 'Pull Request Published to GitHub',
         desc: log.details?.pr_url || 'PR branch submitted and live on GitHub.',
-        tab: 'prs',
+        tab: 'work',
       };
     }
     if (action.includes('TRACKER_IMPORT') || action.includes('IMPORT')) {
@@ -114,7 +115,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
         desc: log.details?.imported !== undefined
           ? `Imported ${log.details.imported} pull requests from GitHub author search.` 
           : (log.details?.message || 'Pull requests synced from GitHub.'),
-        tab: 'prs',
+        tab: 'work',
       };
     }
     if (action.includes('TRACKER_ITEM_ADDED') || action.includes('TRACK')) {
@@ -123,7 +124,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
         badgeBg: 'bg-neutral-900 border-white/20 text-neutral-200',
         title: 'New Item Tracked',
         desc: log.details?.url || log.details?.title || 'GitHub item added to live tracking board.',
-        tab: 'tracker',
+        tab: 'work',
       };
     }
     if (action.includes('VALIDATION')) {
@@ -132,7 +133,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
         badgeBg: 'bg-neutral-900 border-white/20 text-neutral-200',
         title: 'CI & Local Validation Executed',
         desc: log.details?.message || 'Test suite and security diff checks finished.',
-        tab: 'prs',
+        tab: 'work',
       };
     }
     if (action.includes('CRON_DISCOVERY')) {
@@ -170,7 +171,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
       badgeBg: 'bg-neutral-900 border-white/10 text-neutral-300',
       title: action.replace(/_/g, ' '),
       desc: log.details?.message || log.details?.recommendation || `Event recorded (${log.actor})`,
-      tab: 'tracker',
+      tab: 'work',
     };
   };
 
@@ -389,7 +390,7 @@ export const NotificationsPanel: React.FC<NotificationsPanelProps> = ({
 
                   {meta.tab && (
                     <div className="mt-2 pl-8 flex items-center gap-1 text-[11px] text-cyan-400 group-hover:translate-x-0.5 transition-transform">
-                      <span>View in {meta.tab === 'prs' ? 'Pull Requests' : meta.tab === 'issues' ? 'Issue Finder' : 'Tracker'}</span>
+                      <span>View in {meta.tab === 'work' ? 'My work' : meta.tab === 'issues' ? 'Find issues' : 'Settings'}</span>
                       <ExternalLink className="w-3 h-3" />
                     </div>
                   )}

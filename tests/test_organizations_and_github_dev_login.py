@@ -5,6 +5,7 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 
 from app.main import app
+from app.core.config import settings
 from app.db.database import get_db, init_engine
 from app.models.models import User, Organization, Membership, Runner
 
@@ -15,18 +16,27 @@ async def setup_database():
     yield engine
 
 
+async def _signup(client, username):
+    res = await client.post(
+        "/api/v1/auth/signup",
+        json={"email": f"{username}@example.com", "password": "test-password-1"},
+    )
+    assert res.status_code == 200
+    return res.json()["token"]
+
+
 @pytest.mark.asyncio
-async def test_dev_github_login_provisions_user_and_workspace():
-    """Verifies that POST /auth/github/dev-login creates user, personal org, and session token."""
+async def test_signup_provisions_user_and_workspace():
+    """Verifies that signing up creates a user, a personal org and a session token."""
     username = f"dev_{uuid.uuid4().hex[:8]}"
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post("/api/v1/auth/github/dev-login", json={"username": username})
+        token = await _signup(client, username)
+        resp = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["authenticated"] is True
         assert data["username"] == username
-        assert data["token"] is not None
         assert data["tenant_id"].startswith("org-")
         assert data["role"] == "owner"
 
@@ -37,10 +47,8 @@ async def test_list_and_create_organizations():
     username = f"orguser_{uuid.uuid4().hex[:8]}"
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Dev login
-        login_res = await client.post("/api/v1/auth/github/dev-login", json={"username": username})
-        assert login_res.status_code == 200
-        token = login_res.json()["token"]
+        # 1. Sign up
+        token = await _signup(client, username)
         headers = {"Authorization": f"Bearer {token}"}
 
         # 2. List organizations
@@ -92,8 +100,7 @@ async def test_organization_members_lifecycle():
     username = f"lead_{uuid.uuid4().hex[:8]}"
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        login_res = await client.post("/api/v1/auth/github/dev-login", json={"username": username})
-        token = login_res.json()["token"]
+        token = await _signup(client, username)
         headers = {"Authorization": f"Bearer {token}"}
 
         # Create org
@@ -136,7 +143,7 @@ async def test_runner_jobs_poll_accepts_both_get_and_post():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # Register a runner first to get a valid token
-        admin_login = await client.post("/api/v1/auth/login", json={"password": "mwps@1534"})
+        admin_login = await client.post("/api/v1/auth/login", json={"password": settings.APP_PASSWORD})
         assert admin_login.status_code == 200
         admin_token = admin_login.json()["token"]
 

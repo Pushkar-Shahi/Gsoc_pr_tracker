@@ -12,7 +12,7 @@ from app.schemas.schemas import (
     TaskRead, TaskCreate, PreflightResult, AssignmentApprovalRequest,
     AutonomousApproveRequest, ValidationRunRequest, ValidationResult, PublishRequest, PublishResult
 )
-from app.core.tenant import TenantContext, get_current_tenant
+from app.core.tenant import TenantContext, get_current_tenant, require_platform_admin
 from app.services.policy_inspector import PolicyInspector
 from app.services.issue_analyzer import IssueAnalyzer
 from app.services.workspace_manager import WorkspaceManager
@@ -321,7 +321,7 @@ async def rerun_preflight(
 async def approve_and_post_assignment(
     task_id: str,
     payload: AssignmentApprovalRequest,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Task).options(
@@ -399,7 +399,7 @@ async def approve_task(
 async def autonomous_approve(
     task_id: str,
     payload: Optional[AutonomousApproveRequest] = None,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -603,7 +603,7 @@ async def recheck_assignment_status(
 @router.post("/{task_id}/workspace/prepare", response_model=TaskRead)
 async def prepare_workspace(
     task_id: str,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Task).options(
@@ -661,7 +661,7 @@ async def prepare_workspace(
 @router.post("/{task_id}/antigravity/open")
 async def open_in_antigravity(
     task_id: str,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Task).options(
@@ -732,7 +732,7 @@ async def mark_ready_for_validation(
 async def run_validation(
     task_id: str,
     payload: Optional[ValidationRunRequest] = None,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Task).options(
@@ -767,19 +767,18 @@ async def run_validation(
     await db.commit()
 
     val_service = ValidationService()
-    diff_report = await val_service.scan_git_diff(task.worktree_path)
 
     # Check custom command or implementation brief test command
+    # Only the administrator's own command: the brief is generated from issue text that strangers write.
     custom_cmd = payload.custom_test_command if payload else None
-    if not custom_cmd and task.implementation_brief and isinstance(task.implementation_brief, dict):
-        brief_cmd = task.implementation_brief.get("test_strategy", {}).get("command")
-        if brief_cmd:
-            custom_cmd = brief_cmd
 
     test_report = await val_service.execute_validation_tests(
         task.worktree_path,
         custom_command=custom_cmd
     )
+    # Scan after the tests, so that files they create are covered too.
+    diff_report = await val_service.scan_git_diff(task.worktree_path)
+    test_report["tree"] = diff_report["tree"]
 
     passed = diff_report["passed"] and test_report["passed"]
     task.validation_results = test_report
@@ -795,7 +794,7 @@ async def run_validation(
         if not diff_report["passed"]:
             reasons.append("Diff failed security scan (secrets or prohibited files detected).")
         if not test_report["passed"]:
-            reasons.append("Automated test suite returned a non-zero exit code.")
+            reasons.append(test_report["summary"])
         message = "Validation failed: " + " ".join(reasons)
         task.blocked_reason = message
 
@@ -832,9 +831,15 @@ async def run_validation(
             issue_number=task.issue.issue_number,
             issue_title=task.issue.title,
             branch_name=task.branch_name,
-            default_branch=task.issue.repository.default_branch or "main"
+            default_branch=task.issue.repository.default_branch or "main",
+            validation=test_report
         )
-        if pub_res.get("success"):
+        if not pub_res.get("success"):
+            task.workflow_state = "PUBLICATION_BLOCKED"
+            task.blocked_reason = f"Automatic publishing was blocked: {pub_res.get('error')}"
+            message += f" {task.blocked_reason}"
+            await db.commit()
+        else:
             task.pr_number = pub_res.get("pr_number")
             task.pr_url = pub_res.get("pr_url")
             task.pr_state = pub_res.get("state", "open")
@@ -902,7 +907,7 @@ async def override_validation(
 async def publish_pr(
     task_id: str,
     payload: Optional[PublishRequest] = None,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(Task).options(
@@ -932,7 +937,9 @@ async def publish_pr(
         issue_number=task.issue.issue_number,
         issue_title=task.issue.title,
         branch_name=task.branch_name,
-        default_branch=task.issue.repository.default_branch or "main"
+        default_branch=task.issue.repository.default_branch or "main",
+        validation=task.validation_results,
+        force_override=force_override
     )
 
     if pub_res.get("success"):

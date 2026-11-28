@@ -1,18 +1,39 @@
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy import select, delete, update, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import Repository, Issue, Task, DiscoveryCheckpoint, AuditLog
-from app.services.github_client import GitHubClient
+from app.services.github_client import GitHubClient, LinkedPrCheckError
 from app.services.ranking_service import RankingService
 from app.services.availability_inspector import AvailabilityInspector
 from app.core.config import settings
 from app.core.gsoc_orgs import get_gsoc_info
 
 logger = logging.getLogger(__name__)
+
+# The scanner forgets an issue it added only after not seeing it for this long.
+STALE_AFTER = timedelta(days=7)
+
+
+async def retire_issue(db: AsyncSession, issue: Issue, reason: str, **changes) -> bool:
+    """
+    Takes an issue that is no longer free off the list. A row that carries someone's work, or was added
+    by hand, is kept and marked instead; deleting it would delete their tasks with it.
+    Returns True when the row was deleted.
+    """
+    has_task = (await db.execute(select(Task.id).where(Task.issue_id == issue.id).limit(1))).first()
+    if has_task or issue.imported_by_user:
+        issue.is_eligible = False
+        issue.ineligibility_reason = reason
+        for field, value in changes.items():
+            setattr(issue, field, value)
+        return False
+    await db.delete(issue)
+    return True
+
 
 class DiscoveryService:
     def __init__(self, db: AsyncSession, github_client: Optional[GitHubClient] = None, ranking_service: Optional[RankingService] = None):
@@ -164,27 +185,40 @@ class DiscoveryService:
                 continue
             pristine_candidates.append((item, item_lang, owner, repo_name, int(issue_num)))
 
-        # Concurrently verify linked PRs for top candidates (bounded to keep full scan ~3-8s)
-        timeline_sem = asyncio.Semaphore(12)
+        # Concurrently verify linked PRs for top candidates
+        capped_candidates = pristine_candidates[:80]
+        batch_linked: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = {}
+        has_real_token = isinstance(getattr(self.gh, "token", None), str) and bool(self.gh.token.strip())
+        if has_real_token and capped_candidates:
+            try:
+                batch_keys = [(o, r, n) for _, _, o, r, n in capped_candidates]
+                batch_linked = await self.gh.get_issues_linked_prs_batch(batch_keys)
+            except Exception as batch_err:
+                logger.warning(f"Batch linked-PR lookup failed, falling back to per-issue checks: {batch_err}")
 
-        async def _check_linked_prs(o: str, r: str, n: int) -> List[Dict[str, Any]]:
+        timeline_sem = asyncio.Semaphore(8)
+
+        async def _check_linked_prs(o: str, r: str, n: int) -> Optional[List[Dict[str, Any]]]:
+            key = (o, r, n)
+            if key in batch_linked:
+                return batch_linked[key]
             # If rate limit is getting low (< 25 remaining), skip external timeline calls
             if self.gh.rate_limit_remaining is not None and self.gh.rate_limit_remaining < 25:
-                return []
+                return None  # "could not check": left out rather than called free
             async with timeline_sem:
                 try:
-                    return await asyncio.wait_for(self.gh.get_issue_linked_prs(o, r, n), timeout=2.5)
-                except Exception:
-                    return []
+                    return await asyncio.wait_for(self.gh.get_issue_linked_prs(o, r, n), timeout=6.0)
+                except Exception as exc:
+                    logger.debug(f"Linked-PR check timed out/failed for {o}/{r}#{n}: {exc}")
+                    return None
 
-        capped_candidates = pristine_candidates[:80]
         linked_results = await asyncio.gather(*[
             _check_linked_prs(o, r, n) for _, _, o, r, n in capped_candidates
         ])
 
         newly_ingested_ids: List[str] = []
         for (item, item_lang, _, _, _), prechecked_prs in zip(capped_candidates, linked_results):
-            if prechecked_prs:
+            if prechecked_prs is None or prechecked_prs:
                 continue
             try:
                 ingested = await self._ingest_issue_item(item, item_lang, prechecked_linked_prs=prechecked_prs)
@@ -200,28 +234,9 @@ class DiscoveryService:
         # If no issues were ingested (e.g. GitHub rate limits), ensure target org fallback issues exist!
         if newly_ingested_ids:
             try:
-                selected_subquery = select(Task.issue_id).where(Task.issue_id.is_not(None)).distinct()
-                stale_issues_subquery = (
-                    select(Issue.id)
-                    .where(
-                        ~or_(
-                            Issue.id.in_(selected_subquery),
-                            Issue.id.in_(newly_ingested_ids)
-                        )
-                    )
-                )
-                await self.db.execute(
-                    update(AuditLog)
-                    .where(AuditLog.issue_id.in_(stale_issues_subquery))
-                    .values(issue_id=None)
-                )
-                await self.db.execute(
-                    delete(Issue).where(Issue.id.in_(stale_issues_subquery))
-                )
-                await self.db.commit()
-                logger.info(f"Purged stale unselected issues; preserved {len(newly_ingested_ids)} fresh issues and active tasks.")
+                await self._remove_stale_issues(newly_ingested_ids)
             except Exception as purge_err:
-                logger.warning(f"Error purging stale unselected issues: {purge_err}")
+                logger.warning(f"Error removing stale issues: {purge_err}")
         else:
             try:
                 from app.services.seed_data import ensure_target_org_seed_issues
@@ -251,6 +266,20 @@ class DiscoveryService:
             "rate_limit_limit": self.gh.rate_limit_limit
         }
 
+    async def _remove_stale_issues(self, fresh_ids: List[str]) -> None:
+        """Removes issues the scanner added and has not seen for a while. Work and hand-added issues stay."""
+        stale = select(Issue.id).where(
+            Issue.id.not_in(fresh_ids),
+            Issue.id.not_in(select(Task.issue_id).where(Task.issue_id.is_not(None))),
+            Issue.imported_by_user.is_not(True),
+            Issue.tenant_id.is_(None),
+            or_(Issue.bounty_amount.is_(None), Issue.bounty_amount == 0),
+            Issue.last_verified_at < datetime.utcnow() - STALE_AFTER,
+        )
+        await self.db.execute(update(AuditLog).where(AuditLog.issue_id.in_(stale)).values(issue_id=None))
+        await self.db.execute(delete(Issue).where(Issue.id.in_(stale)))
+        await self.db.commit()
+
     async def _ingest_issue_item(
         self,
         item: Dict[str, Any],
@@ -279,14 +308,16 @@ class DiscoveryService:
         gsoc_name = get_gsoc_info(repo_owner, repo_name)
 
         if not repository:
-            # Fetch repository details to verify stars and license
+            # Fetch repository details to verify stars, language, and license
             repo_info = await self.gh.get_repository(repo_owner, repo_name)
             stars = repo_info.get("stargazers_count", 0) if repo_info else 0
             lic_data = repo_info.get("license") if repo_info else None
-            spdx = lic_data.get("spdx_id") if lic_data else None
+            raw_spdx = lic_data.get("spdx_id") if lic_data else None
+            spdx = None if raw_spdx in (None, "", "NOASSERTION") else raw_spdx
             lic_name = lic_data.get("name") if lic_data else None
             is_archived = repo_info.get("archived", False) if repo_info else False
             default_branch = repo_info.get("default_branch", "main") if repo_info else "main"
+            repo_primary_lang = (repo_info.get("language") if repo_info else None) or language
 
             repository = Repository(
                 owner=repo_owner,
@@ -294,7 +325,7 @@ class DiscoveryService:
                 full_name=repo_full_name,
                 html_url=f"https://github.com/{repo_full_name}",
                 default_branch=default_branch,
-                primary_language=language,
+                primary_language=repo_primary_lang,
                 license_spdx=spdx,
                 license_name=lic_name,
                 stars_count=stars,
@@ -305,9 +336,28 @@ class DiscoveryService:
             )
             self.db.add(repository)
             await self.db.flush()
-        elif not repository.is_gsoc and gsoc_name:
-            repository.is_gsoc = True
-            repository.gsoc_org_name = gsoc_name
+        else:
+            if not repository.is_gsoc and gsoc_name:
+                repository.is_gsoc = True
+                repository.gsoc_org_name = gsoc_name
+            # Backfill stub repositories (e.g. created with 0 stars / missing license during PR import)
+            if (repository.stars_count or 0) == 0 or not repository.license_spdx or not repository.primary_language:
+                repo_info = await self.gh.get_repository(repo_owner, repo_name)
+                if isinstance(repo_info, dict) and repo_info:
+                    if repo_info.get("language"):
+                        repository.primary_language = repo_info["language"]
+                    if repo_info.get("stargazers_count") is not None:
+                        repository.stars_count = repo_info["stargazers_count"]
+                    lic_data = repo_info.get("license")
+                    if isinstance(lic_data, dict):
+                        raw_spdx = lic_data.get("spdx_id")
+                        repository.license_spdx = None if raw_spdx in (None, "", "NOASSERTION") else raw_spdx
+                        repository.license_name = lic_data.get("name")
+                    repository.is_archived = repo_info.get("archived", repository.is_archived)
+                    repository.default_branch = repo_info.get("default_branch", repository.default_branch)
+                    repository.last_inspected_at = datetime.utcnow()
+
+        effective_language = repository.primary_language or language
 
         # 2. Check eligibility
         is_eligible = True
@@ -344,12 +394,12 @@ class DiscoveryService:
                 ineligibility_reason = f"Contains blocked label: '{bl}'."
                 break
 
-        # 3. Compute explainable ranking
+        # 3. Compute explainable ranking using repository's verified primary language
         ranking_result = self.ranking.evaluate_issue(
             title=item.get("title", ""),
             body=item.get("body", ""),
             labels=raw_labels,
-            repo_language=language,
+            repo_language=effective_language,
             repo_stars=repository.stars_count,
             license_spdx=repository.license_spdx
         )
@@ -382,13 +432,13 @@ class DiscoveryService:
         # Hard delete if assigned
         if assignees and len(assignees) > 0:
             if existing_issue:
-                await self.db.delete(existing_issue)
+                await retire_issue(self.db, existing_issue, "Assigned on GitHub", assignees=assignees, availability_status="ASSIGNED")
             return
 
         # Hard delete if reserved for maintainers
         if is_reserved:
             if existing_issue:
-                await self.db.delete(existing_issue)
+                await retire_issue(self.db, existing_issue, "Reserved for maintainers", is_reserved=True, availability_status="RESERVED")
             return
 
         # Hard delete if text explicitly states PR is linked or author is submitting PR
@@ -396,7 +446,7 @@ class DiscoveryService:
         has_pr_text, _ = AvailabilityInspector.detect_pr_intent_or_closure(full_text)
         if has_pr_text:
             if existing_issue:
-                await self.db.delete(existing_issue)
+                await retire_issue(self.db, existing_issue, "The issue says a pull request exists", availability_status="PR_OPEN")
             return
 
         # Query GitHub timeline for linked open PRs unless already prechecked concurrently
@@ -408,7 +458,7 @@ class DiscoveryService:
         if linked_prs and len(linked_prs) > 0:
             # An active PR has been submitted to close this issue - hard delete immediately
             if existing_issue:
-                await self.db.delete(existing_issue)
+                await retire_issue(self.db, existing_issue, "A pull request is already open", has_open_pr=True, linked_prs=linked_prs, linked_pr_count=len(linked_prs), availability_status="PR_OPEN")
             return
 
         github_created_at = None

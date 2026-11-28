@@ -9,7 +9,7 @@ from app.models.models import PlatformSettings, UserSettings, OrganizationSettin
 from app.schemas.schemas import PlatformSettingsRead, PlatformSettingsUpdate
 from app.services.antigravity_handoff import AntigravityHandoffService
 from app.core.config import settings as app_settings
-from app.core.tenant import TenantContext, get_current_tenant
+from app.core.tenant import TenantContext, get_current_tenant, is_admin_user
 from app.core.entitlements import require_tier
 from app.core.crypto import encrypt_secret, decrypt_secret, mask_api_key
 
@@ -280,27 +280,34 @@ async def update_settings(
     if payload.preferred_ai_provider is not None:
         u_sett.preferred_ai_provider = payload.preferred_ai_provider
 
-    # Also update platform settings for workspace defaults
+    # Server-wide values affect everyone, so only a platform administrator may change them.
+    is_admin = is_admin_user(ctx)
+    if payload.github_token and payload.github_token.strip() and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a platform administrator can change the server's GitHub token."
+        )
     p_stmt = select(PlatformSettings).where(PlatformSettings.id == 1)
     s = (await db.execute(p_stmt)).scalar_one_or_none()
     if not s:
         s = PlatformSettings(id=1)
         db.add(s)
 
-    if payload.github_token is not None:
-        s.github_token = payload.github_token.strip() if payload.github_token.strip() else None
-    if payload.github_username is not None:
-        s.github_username = payload.github_username.strip()
-    if payload.auto_publish_pr is not None:
-        s.auto_publish_pr = payload.auto_publish_pr
-    if payload.workspace_root is not None:
-        s.workspace_root = payload.workspace_root.strip()
-    if payload.antigravity_app_path is not None:
-        s.antigravity_app_path = payload.antigravity_app_path.strip()
-    if payload.skills_profile is not None:
-        s.skills_profile = payload.skills_profile
-    if payload.discovery_filters is not None:
-        s.discovery_filters = payload.discovery_filters
+    if is_admin:
+        if payload.github_token is not None:
+            s.github_token = payload.github_token.strip() if payload.github_token.strip() else None
+        if payload.github_username is not None:
+            s.github_username = payload.github_username.strip()
+        if payload.auto_publish_pr is not None:
+            s.auto_publish_pr = payload.auto_publish_pr
+        if payload.workspace_root is not None:
+            s.workspace_root = payload.workspace_root.strip()
+        if payload.antigravity_app_path is not None:
+            s.antigravity_app_path = payload.antigravity_app_path.strip()
+        if payload.skills_profile is not None:
+            s.skills_profile = payload.skills_profile
+        if payload.discovery_filters is not None:
+            s.discovery_filters = payload.discovery_filters
 
     audit = AuditLog(
         tenant_id=ctx.organization.id,
@@ -375,35 +382,3 @@ async def update_settings(
         skill_weights=skill_weights,
         tag_weights=tag_weights,
     )
-
-
-@router.put("/ranking-matrix")
-async def update_ranking_matrix(
-    payload: RankingMatrixUpdate,
-    ctx: TenantContext = Depends(require_tier("pro")),
-    db: AsyncSession = Depends(get_db),
-):
-    """Saves custom skill and tag weighting matrix (Pro Developer & Engineering Team feature)."""
-    u_stmt = select(UserSettings).where(UserSettings.user_id == ctx.user.id)
-    u_sett = (await db.execute(u_stmt)).scalar_one_or_none()
-    if not u_sett:
-        u_sett = UserSettings(user_id=ctx.user.id)
-        db.add(u_sett)
-        await db.flush()
-
-    filters = dict(u_sett.discovery_filters or {})
-    filters["skill_weights"] = {
-        str(k).lower().strip(): max(0.25, min(3.0, float(v)))
-        for k, v in payload.skill_weights.items()
-    }
-    filters["tag_weights"] = {
-        str(k).lower().strip(): max(0.25, min(3.0, float(v)))
-        for k, v in payload.tag_weights.items()
-    }
-    u_sett.discovery_filters = filters
-    await db.commit()
-    return {
-        "status": "success",
-        "skill_weights": filters["skill_weights"],
-        "tag_weights": filters["tag_weights"],
-    }

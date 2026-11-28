@@ -8,6 +8,35 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Design tokens, defined for both themes in src/index.css
+        'ground': 'var(--ground)',
+        'surface': 'var(--surface)',
+        'line': 'var(--line)',
+        'line-soft': 'var(--line-soft)',
+        'line-strong': 'var(--line-strong)',
+        'ink': 'var(--ink)',
+        'ink-soft': 'var(--ink-soft)',
+        'muted': 'var(--muted)',
+        'primary': 'var(--primary)',
+        'primary-hover': 'var(--primary-hover)',
+        'primary-soft': 'var(--primary-soft)',
+        'link': 'var(--link)',
+        'ok': 'var(--ok)',
+        'ok-solid': 'var(--ok-solid)',
+        'ok-soft': 'var(--ok-soft)',
+        'warn': 'var(--warn)',
+        'warn-soft': 'var(--warn-soft)',
+        'bad': 'var(--bad)',
+        'bad-soft': 'var(--bad-soft)',
+        'merged': 'var(--merged)',
+        'merged-soft': 'var(--merged-soft)',
+        'track': 'var(--track)',
+        'nav': 'var(--nav)',
+        'nav-active': 'var(--nav-active)',
+        'nav-text': 'var(--nav-text)',
+        'nav-line': 'var(--nav-line)',
+        'badge': 'var(--badge)',
+        'badge-ink': 'var(--badge-ink)',
         brand: {
           50: '#f0fdf4',
           100: '#dcfce7',
@@ -33,7 +62,8 @@ export default {
         }
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['"Atkinson Hyperlegible Next"', '"Atkinson Hyperlegible"', 'system-ui', '-apple-system', 'sans-serif'],
+        display: ['"Bricolage Grotesque"', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono', 'Fira Code', 'monospace'],
       },
       keyframes: {

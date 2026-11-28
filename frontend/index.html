@@ -5,12 +5,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#080c14" />
+    <meta name="theme-color" content="#F3F5F8" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="IssueToPR" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" />
     <title>Issue to PR | Open-Source Discovery & Solution Blueprints</title>
     <meta name="description" content="Find unclaimed open-source issues with zero active PRs across 1,840+ repositories. Get step-by-step architectural blueprints and file-level guidance to learn, code, and contribute with confidence." />
 
@@ -32,18 +37,17 @@
       (function() {
         try {
           var saved = localStorage.getItem('theme');
-          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var isDark = saved === 'dark' || (!saved && prefersDark);
+          var isDark = saved === 'dark';
           if (isDark) {
             document.documentElement.classList.add('dark');
-            document.documentElement.style.backgroundColor = '#080c14';
+            document.documentElement.style.backgroundColor = '#0E1420';
             document.documentElement.style.colorScheme = 'dark';
           } else {
             document.documentElement.classList.remove('dark');
-            document.documentElement.style.backgroundColor = '#edf2f7';
+            document.documentElement.style.backgroundColor = '#F3F5F8';
             document.documentElement.style.colorScheme = 'light';
             var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', '#edf2f7');
+            if (meta) meta.setAttribute('content', '#F3F5F8');
           }
         } catch (e) {}
       })();
@@ -51,7 +55,7 @@
     <!-- Google Identity Services (GIS) for Google Sign-In & One Tap -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
-  <body class="min-h-screen font-sans antialiased selection:bg-indigo-500 selection:text-white">
+  <body class="min-h-screen font-sans antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -1,16 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Sun, Moon, User as UserIcon, Settings, CreditCard, LogOut, Download, Menu, Heart, ShieldCheck } from 'lucide-react';
-import { DiscoveryStatus, PlatformSettings, SubscriptionInfo } from '../types';
+import { SubscriptionInfo } from '../types';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { useTheme } from '../theme';
 import { useLockBodyScroll } from '../hooks/useLockBodyScroll';
 import { logout } from '../api';
 
 interface HeaderProps {
-  discoveryStatus?: DiscoveryStatus | null;
-  settings?: PlatformSettings | null;
-  onRefreshDiscovery: () => void;
-  isSyncing: boolean;
   activeTab?: string;
   setActiveTab?: (tab: string) => void;
   onLock?: () => void;
@@ -24,8 +20,6 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  onRefreshDiscovery,
-  isSyncing,
   onLock,
   onOpenSupportUpi,
   onOpenTeamSettings,
@@ -76,7 +70,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="h-16 px-3.5 sm:px-8 flex items-center justify-between border-b border-slate-200 dark:border-white/5 bg-white/92 dark:bg-[#080c14]/90 backdrop-blur-sm sticky top-0 z-20 transform-gpu">
+    <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-surface px-3.5 sm:px-8">
       {/* Left: Organization / Account Switcher & Active Tier / Trial Badge */}
       <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
         <OrganizationSwitcher onOpenTeamSettings={onOpenTeamSettings} />
@@ -129,26 +123,6 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           );
         })()}
-        {subscriptionInfo?.is_admin && (
-          <button
-            type="button"
-            onClick={() => setActiveTab?.('admin')}
-            title="Open Platform Admin Console"
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold select-none shadow-xs shrink-0 transition active:scale-95 ${
-              activeTab === 'admin'
-                ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white border-purple-500 shadow-purple-500/25'
-                : 'bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-500/15 dark:hover:bg-purple-500/25 dark:text-purple-200 dark:border-purple-500/35'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span>Admin</span>
-            {(subscriptionInfo.pending_admin_upi_count ?? 0) > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full text-[9px] font-mono bg-amber-400 text-slate-950 font-extrabold">
-                {subscriptionInfo.pending_admin_upi_count}
-              </span>
-            )}
-          </button>
-        )}
       </div>
 
       {/* Right Controls: Install App, Theme Toggle, Sync Live, Profile, Mobile Menu */}
@@ -172,18 +146,6 @@ export const Header: React.FC<HeaderProps> = ({
           title="Toggle light / dark mode"
         >
           {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
-        </button>
-
-        {/* Sync Live Button */}
-        <button
-          onClick={onRefreshDiscovery}
-          disabled={isSyncing}
-          className="hidden xs:flex px-3 sm:px-3.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 dark:bg-white/5 dark:hover:bg-white/10 dark:border-white/10 dark:text-white text-xs font-semibold items-center gap-1.5 sm:gap-2 transition active:scale-95 disabled:opacity-50"
-          title="Sync live status and issues with GitHub"
-        >
-          <span className={`w-2 h-2 rounded-full bg-emerald-500 ${isSyncing ? 'animate-ping' : ''}`} />
-          <span className="hidden sm:inline">{isSyncing ? 'Syncing...' : 'Sync Live'}</span>
-          <span className="sm:hidden">{isSyncing ? '...' : 'Sync'}</span>
         </button>
 
         {/* User Profile Dropdown Menu (Safe, never logs out on click) */}

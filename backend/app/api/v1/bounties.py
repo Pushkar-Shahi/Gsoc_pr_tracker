@@ -5,7 +5,7 @@ from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.tenant import TenantContext, get_current_tenant
+from app.core.tenant import TenantContext, get_current_tenant, require_platform_admin
 from app.db.database import get_db
 from app.models.models import Issue, Repository, Task
 from app.schemas.schemas import IssueRead, BountyStatsResponse, BountyClaimRequest
@@ -120,7 +120,7 @@ async def force_sync_bounties(
 async def start_bounty_work(
     issue_id: str,
     req: BountyClaimRequest = BountyClaimRequest(),
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """

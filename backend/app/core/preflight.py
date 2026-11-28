@@ -11,7 +11,7 @@ import sys
 from typing import Dict, Any, List
 
 from sqlalchemy import text
-from app.core.config import settings
+from app.core.config import PUBLISHED_SECRET_KEYS, settings
 from app.db.database import init_engine, create_tables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -40,7 +40,7 @@ async def run_preflight_checks() -> Dict[str, Any]:
             res = await conn.execute(text("SELECT 1"))
             assert res.scalar() == 1
         await create_tables()
-        db_type = "PostgreSQL" if "postgresql" in str(engine.url) else "SQLite Fallback"
+        db_type = "PostgreSQL" if "postgresql" in str(engine.url) else "SQLite"
         report["checks"]["database"] = {
             "status": "ok",
             "type": db_type,
@@ -55,14 +55,13 @@ async def run_preflight_checks() -> Dict[str, Any]:
     # 2. Secret Key Entropy Check
     secret = settings.SECRET_KEY or ""
     is_prod = os.getenv("ENVIRONMENT", "development").lower() in ("production", "prod")
-    default_secret = "issuetopr_secure_jwt_secret_mwps_2026"
 
-    if secret == default_secret or len(secret) < 32:
+    if secret in PUBLISHED_SECRET_KEYS or len(secret) < 32:
         if is_prod:
             report["status"] = "error"
             report["errors"].append("SECRET_KEY must be a unique, cryptographically random string (min 32 chars) in production.")
         else:
-            report["warnings"].append("SECRET_KEY is using development default. Set a strong SECRET_KEY in production.")
+            report["warnings"].append("SECRET_KEY is short or published. Set a strong SECRET_KEY in production.")
         report["checks"]["secret_key"] = {"status": "warning" if not is_prod else "error", "length": len(secret)}
     else:
         report["checks"]["secret_key"] = {"status": "ok", "length": len(secret)}

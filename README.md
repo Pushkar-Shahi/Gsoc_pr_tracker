@@ -83,16 +83,24 @@ Full architectural specifications and contracts are located in the [`docs/`](./d
 - macOS (or Linux)
 - Python 3.11+ (with `uv` package manager)
 - Node.js 18+ and `npm`
-- PostgreSQL 14+ (e.g. `brew install postgresql@16`)
+- PostgreSQL 14+ (e.g. `brew install postgresql@16`). To use a local SQLite file instead, set `DATABASE_URL=sqlite+aiosqlite:////absolute/path/app.db`; the server no longer switches to SQLite by itself.
 - Google Antigravity standalone desktop app or `agy` CLI (installed on macOS)
 
 ### 1. Launch the Platform (Single Command)
 Run the startup script from the project root:
 
 ```bash
-cd /Users/shahi/Desktop/PROJECT/issue-to-pr-platform
+cd issue-to-pr-platform
 ./start.sh
 ```
+
+To sign in as the owner, add a long password of your own to `.env` before starting:
+
+```env
+APP_PASSWORD=your-own-long-password
+```
+
+Without it, create an account with email and password, or use Google or GitHub sign-in. Only admin accounts can run workspaces, tests and publishing on the server.
 
 This script:
 1. Verifies and starts PostgreSQL service (`postgresql@16`).
@@ -112,7 +120,7 @@ This script:
 Run the complete backend test suite:
 
 ```bash
-cd /Users/shahi/Desktop/PROJECT/issue-to-pr-platform
+cd issue-to-pr-platform
 PYTHONPATH=backend ./backend/.venv/bin/pytest tests -v
 ```
 

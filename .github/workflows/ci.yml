@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   backend-tests:
-    name: Backend Test Suite (143 Tests)
+    name: Backend Test Suite
     runs-on: ubuntu-latest
 
     services:
@@ -46,9 +46,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
 
-      - name: Run full regression test suite (143 tests)
+      - name: Run full regression test suite
         env:
-          DATABASE_URL: postgresql+asyncpg://test_user:test_password@localhost:5432/issuetopr
+          TEST_DATABASE_URL: postgresql+asyncpg://test_user:test_password@localhost:5432/issuetopr
           SECRET_KEY: ci_test_secret_mwps_2026
           STRIPE_SECRET_KEY: sk_test_mock_stripe_key_2026
           STRIPE_WEBHOOK_SECRET: whsec_mock_stripe_webhook_secret_2026
@@ -107,6 +107,7 @@ jobs:
         run: |
           docker run -d --name test-app -p 8000:8000 \
             -e DATABASE_URL="sqlite+aiosqlite:///app/test.db" \
+            -e SECRET_KEY="$(openssl rand -hex 32)" \
             issuetopr-platform:ci
 
           echo "Waiting for container startup..."

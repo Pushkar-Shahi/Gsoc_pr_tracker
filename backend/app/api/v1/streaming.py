@@ -9,10 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.tenant import TenantContext, get_current_tenant
+from app.core.tenant import TenantContext, get_current_tenant, require_platform_admin
 from app.db.database import get_db
 from app.models.models import Task, Issue, RunnerJob
 from app.services.sandbox_executor import SandboxedExecutionEngine
+from app.services.validation_service import detect_test_command
 from app.services.workspace_manager import WorkspaceManager
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,7 @@ router = APIRouter(prefix="/streaming", tags=["Streaming & Logs"])
 async def stream_task_validation(
     task_id: str,
     custom_command: Optional[str] = Query(None),
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -68,21 +69,11 @@ async def stream_task_validation(
     p = Path(worktree_path)
 
     # Determine command
+    # Only the administrator's own command: the brief is generated from issue text that strangers write.
     cmd_to_run = custom_command
-    if not cmd_to_run and task.implementation_brief and isinstance(task.implementation_brief, dict):
-        cmd_to_run = task.implementation_brief.get("test_strategy", {}).get("command")
 
     if not cmd_to_run:
-        if (p / "pyproject.toml").exists() or (p / "setup.py").exists() or (p / "requirements.txt").exists():
-            cmd_to_run = "pytest -q --tb=short || python3 -m unittest discover -s . -p '*test*.py' || python3 -m compileall -q ."
-        elif (p / "package.json").exists():
-            cmd_to_run = "npm test --if-present"
-        elif (p / "Cargo.toml").exists():
-            cmd_to_run = "cargo test"
-        elif (p / "go.mod").exists():
-            cmd_to_run = "go test ./..."
-        else:
-            cmd_to_run = "git status"
+        cmd_to_run = detect_test_command(p) or "echo 'No test command was found, so nothing was verified.'; exit 1"
 
     logger.info(f"Opening live SSE validation stream for task {task_id}: {cmd_to_run}")
 

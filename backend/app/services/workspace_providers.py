@@ -166,7 +166,12 @@ class LocalWorktreeProvider(WorkspaceProvider):
 
         # 3. Create .antigravity collaborative documentation
         antigravity_dir = task_worktree_dir / ".antigravity"
+        # The cloned repository may ship symlinks here that point at files elsewhere on this machine.
+        if antigravity_dir.is_symlink():
+            antigravity_dir.unlink()
         antigravity_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("BRIEF.md", "PROMPT.txt"):
+            (antigravity_dir / name).unlink(missing_ok=True)
 
         brief_content = f"""# Antigravity Collaborative Implementation Brief
 

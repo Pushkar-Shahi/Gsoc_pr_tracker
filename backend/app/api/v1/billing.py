@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.tenant import TenantContext, get_current_tenant, is_admin_user
+from app.core.tenant import TenantContext, get_current_tenant, is_admin_user, require_platform_admin
 from app.db.database import get_db
 from app.models.models import Organization, Subscription
 from app.services.billing_service import BillingService
@@ -162,7 +162,7 @@ async def stripe_webhook(
 @router.post("/simulate-tier")
 async def simulate_tier_transition(
     payload: SimulateTierRequest,
-    ctx: TenantContext = Depends(get_current_tenant),
+    ctx: TenantContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db)
 ):
     """

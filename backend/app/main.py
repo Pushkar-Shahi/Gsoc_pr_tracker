@@ -87,6 +87,8 @@ async def seed_initial_data_if_needed():
                 .join(Repository, Issue.repository_id == Repository.id)
                 .where(func.lower(Repository.owner).in_(other_org_owners))
                 .where(Issue.id.not_in(selected_subquery))
+                .where(Issue.imported_by_user.is_not(True))
+                .where(Issue.tenant_id.is_(None))
             )
             await session.execute(
                 update(AuditLog)
@@ -222,8 +224,10 @@ frontend_dist = Path(__file__).resolve().parent.parent.parent / "frontend" / "di
 async def serve_spa(full_path: str):
     if full_path.startswith("api"):
         return JSONResponse(status_code=404, content={"detail": "API endpoint not found"})
-    target = frontend_dist / full_path
-    if target.exists() and target.is_file():
+    root = frontend_dist.resolve()
+    target = (root / full_path).resolve() if "\0" not in full_path else root
+    # resolve() collapses "..", absolute paths and symlinks; nothing outside the web folder is served.
+    if target.is_relative_to(root) and target.is_file():
         # Immutable caching for hashed assets (never re-fetched unnecessarily)
         if "assets/" in full_path:
             return FileResponse(target, headers={"Cache-Control": "public, max-age=31536000, immutable"})

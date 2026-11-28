@@ -1,20 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Lock, Eye, EyeOff, CheckCircle2, ShieldCheck, 
-  AlertCircle, Building2, Loader2, Sparkles, X, HelpCircle, ArrowRight
-} from 'lucide-react';
+import { AlertCircle, HelpCircle, Loader2, ShieldCheck, X } from 'lucide-react';
 import { 
   loginWithPassword, 
   signupWithEmail,
   verifyAuth, 
   setAuthToken,
   setOnUnauthorized, 
-  devGitHubLogin,
-  devGoogleLogin,
   verifyGoogleCredential
 } from '../api';
-import { SSOLoginModal } from './SSOLoginModal';
 import { BrandIcon } from './BrandIcon';
+import { buttonPrimary, buttonSecondary, field } from './styles';
 
 interface AuthGateProps {
   children: React.ReactNode;
@@ -31,21 +26,14 @@ export function AuthGate({ children }: AuthGateProps) {
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
-  const [isSsoOpen, setIsSsoOpen] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [authProviderLoading, setAuthProviderLoading] = useState<string | null>(null);
 
-  const isLocalDev = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' || 
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname.endsWith('.local')
-  );
-
   const googleClientId = "842489213804-lnvakm6obbd26vj8qsdi8s3ri3fq1aev.apps.googleusercontent.com";
 
-  // Check auth & biometric availability on mount
+  // Check auth on mount
   useEffect(() => {
     let mounted = true;
 
@@ -204,12 +192,9 @@ export function AuthGate({ children }: AuthGateProps) {
   // Loading state while verifying existing session
   if (isAuthenticated === null) {
     return (
-      <div className="min-h-screen bg-white dark:bg-[#050505] text-slate-900 dark:text-neutral-100 flex flex-col items-center justify-center p-4">
-        <div className="flex items-center gap-2.5 mb-4 animate-pulse">
-          <BrandIcon size={36} className="shadow-lg shadow-emerald-500/20" />
-          <span className="text-xl font-black tracking-tight">IssueToPR</span>
-        </div>
-        <p className="text-xs text-slate-400 dark:text-neutral-500 font-mono">Verifying secure credentials...</p>
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-ground p-4 text-ink">
+        <BrandIcon size={40} />
+        <p role="status" className="text-sm text-muted">Checking your sign-in…</p>
       </div>
     );
   }
@@ -219,312 +204,141 @@ export function AuthGate({ children }: AuthGateProps) {
     return <>{children}</>;
   }
 
-  return (
-    <div className="min-h-screen bg-white dark:bg-[#070707] text-slate-900 dark:text-neutral-100 flex flex-col justify-center items-center px-4 py-12 selection:bg-slate-900 selection:text-white dark:selection:bg-white dark:selection:text-black transition-colors duration-200">
-      
-      {/* Brand Logo (Official Glowing Git PR Branch Icon) */}
-      <div className="flex items-center justify-center gap-2.5 mb-7">
-        <BrandIcon size={38} className="shadow-lg shadow-emerald-500/25 rounded-2xl active:scale-95 transition-transform" />
-        <h1 className="text-2xl font-black tracking-tight text-slate-950 dark:text-white">
-          IssueToPR
-        </h1>
-      </div>
+  const isSignup = authMode === 'signup';
+  const switchMode = () => {
+    setAuthMode(isSignup ? 'signin' : 'signup');
+    setError(null);
+  };
 
-      {/* Main Container */}
-      <div 
-        className={`w-full max-w-[400px] space-y-6 transition-transform ${
-          isShaking ? 'translate-x-[-8px] transition-none' : ''
-        }`}
-      >
-        {/* Brand Tagline & Conversion Value Proposition */}
-        <div className="text-center space-y-1.5 mb-2">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[11px] font-semibold tracking-wide">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Open-Source Discovery & Solution Blueprints</span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-neutral-400 max-w-xs mx-auto leading-relaxed">
-            Find active, unclaimed open-source issues and get step-by-step architectural blueprints to learn and contribute with confidence.
-          </p>
+  return (
+    <div className="flex min-h-screen flex-col bg-surface text-ink lg:flex-row">
+      <section aria-label="What IssueToPR does" className="flex flex-col gap-12 bg-nav px-6 py-5 text-white lg:flex-1 lg:justify-between lg:p-14">
+        <div className="flex items-center gap-2.5">
+          <BrandIcon size={32} showBadge={false} />
+          <span className="font-display text-xl font-bold">IssueToPR</span>
         </div>
 
-        {/* Title */}
-        <h2 className="text-2xl sm:text-[28px] font-bold text-center tracking-tight text-slate-950 dark:text-white">
-          {authMode === 'signin' ? 'Welcome back' : 'Get started free'}
-        </h2>
-
-        {/* Error Alert */}
-        {error && (
-          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2.5 animate-shake">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span className="leading-tight">{error}</span>
+        <div className="hidden flex-col gap-10 lg:flex">
+          <h1 className="max-w-xl font-display text-[44px] font-bold leading-[1.1] xl:text-[52px]">
+            Go from an open issue to a merged pull request
+          </h1>
+          <div className="flex gap-7">
+            <svg width="76" height="304" viewBox="0 0 76 304" fill="none" aria-hidden="true" className="shrink-0">
+              <path d="M14 8v288" stroke="#56688A" strokeWidth="4" strokeLinecap="round" />
+              <path d="M14 34c0 34 48 22 48 58v112c0 36-48 24-48 62" stroke="#7FA8FF" strokeWidth="4" strokeLinecap="round" />
+              <circle cx="14" cy="34" r="10" fill="#16202F" stroke="#FFFFFF" strokeWidth="4" />
+              <circle cx="62" cy="114" r="10" fill="#7FA8FF" />
+              <circle cx="62" cy="190" r="10" fill="#7FA8FF" />
+              <circle cx="14" cy="266" r="12" fill="#B998FF" />
+            </svg>
+            <ol className="grid grid-rows-[68px_80px_76px_80px] text-lg">
+              <li className="pt-5">Pick an issue that nobody else has taken</li>
+              <li className="pt-8">Write the fix on your own branch</li>
+              <li className="pt-7">Tests and a secret scan run first</li>
+              <li className="pt-7">Your pull request gets reviewed and merged</li>
+            </ol>
           </div>
-        )}
+        </div>
 
-        {/* Stacked Provider Buttons */}
-        <div className="space-y-3">
-          {/* Sign in with Google Button */}
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={Boolean(authProviderLoading)}
-            className="w-full h-12 px-4 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:bg-slate-50 dark:hover:bg-neutral-800 text-slate-800 dark:text-neutral-100 text-sm font-medium flex items-center justify-center gap-3 transition shadow-sm active:scale-[0.99] cursor-pointer disabled:opacity-75 disabled:cursor-wait"
-          >
-            {authProviderLoading === 'google' ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin text-blue-500 shrink-0" />
-                <span>Connecting to Google...</span>
-              </>
-            ) : (
-              <>
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
-                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.27 21.43 7.34 24 12 24z"/>
-                  <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"/>
-                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.27 2.57 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"/>
-                </svg>
-                <span>{authMode === 'signin' ? 'Sign in with Google' : 'Sign up with Google'}</span>
-              </>
-            )}
-          </button>
+        <p className="hidden text-nav-text lg:block">IssueToPR never merges a pull request for you.</p>
+      </section>
 
-          {/* Sign in with GitHub Button */}
-          <button
-            type="button"
-            onClick={handleGitHubSignIn}
-            disabled={Boolean(authProviderLoading)}
-            className="w-full h-12 px-4 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:bg-slate-50 dark:hover:bg-neutral-800 text-slate-800 dark:text-neutral-100 text-sm font-medium flex items-center justify-center gap-3 transition shadow-sm active:scale-[0.99] cursor-pointer disabled:opacity-75 disabled:cursor-wait"
-          >
-            {authProviderLoading === 'github' ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                <span>Connecting to GitHub...</span>
-              </>
-            ) : (
-              <>
-                <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24">
-                  <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
-                </svg>
-                <span>{authMode === 'signin' ? 'Sign in with GitHub' : 'Sign up with GitHub'}</span>
-              </>
-            )}
-          </button>
+      <main className="flex flex-1 items-center justify-center px-6 py-10">
+        <div className={`flex w-full max-w-[380px] flex-col gap-4 ${isShaking ? '-translate-x-2' : ''}`}>
+          <h2 className="font-display text-[30px] font-bold leading-tight">{isSignup ? 'Create your account' : 'Sign in'}</h2>
 
-          {/* Quick Instant Access Strip (Localhost Development Only - Hidden in Production) */}
-          {isLocalDev && (
-            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] font-mono">
-                <span className="text-slate-500 dark:text-neutral-400 uppercase tracking-wider font-semibold">
-                  ⚡ Dev Quick Sign-In
-                </span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                  Localhost Only
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  disabled={Boolean(authProviderLoading)}
-                  onClick={async () => {
-                    setError(null);
-                    setAuthProviderLoading('quick-google');
-                    try {
-                      await devGoogleLogin('shahi.pushkar2008@gmail.com', 'Pushkar Shahi');
-                      setIsAuthenticated(true);
-                    } catch (e: any) {
-                      setError(e.message || 'Quick Google login failed');
-                    } finally {
-                      setAuthProviderLoading(null);
-                    }
-                  }}
-                  className="py-1.5 px-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-black/40 hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 transition active:scale-95 disabled:opacity-60 cursor-pointer"
-                  title="Instant sign-in with Google profile"
-                >
-                  {authProviderLoading === 'quick-google' ? (
-                    <Loader2 className="w-3 h-3 animate-spin text-blue-500" />
-                  ) : (
-                    <span className="truncate">Google: Pushkar</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(authProviderLoading)}
-                  onClick={async () => {
-                    setError(null);
-                    setAuthProviderLoading('quick-github');
-                    try {
-                      await devGitHubLogin('Pushkar-Shahi');
-                      setIsAuthenticated(true);
-                    } catch (e: any) {
-                      setError(e.message || 'Quick GitHub login failed');
-                    } finally {
-                      setAuthProviderLoading(null);
-                    }
-                  }}
-                  className="py-1.5 px-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-black/40 hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 transition active:scale-95 disabled:opacity-60 cursor-pointer"
-                  title="Instant sign-in with GitHub profile"
-                >
-                  {authProviderLoading === 'quick-github' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <span className="truncate">GitHub: Pushkar</span>
-                  )}
-                </button>
-              </div>
-            </div>
+          {error && (
+            <p role="alert" className="flex items-start gap-2.5 rounded-lg bg-bad-soft px-4 py-3 text-sm text-bad">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{error}</span>
+            </p>
           )}
 
-          {/* SSO Option (Sign In only) */}
-          {authMode === 'signin' && (
+          <div className="flex flex-col gap-2.5">
             <button
               type="button"
-              onClick={() => setIsSsoOpen(true)}
-              className="w-full h-11 px-4 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:bg-slate-50 dark:hover:bg-neutral-800 text-slate-800 dark:text-neutral-100 text-xs font-medium flex items-center justify-center gap-2 transition shadow-sm active:scale-[0.99] cursor-pointer"
+              onClick={handleGitHubSignIn}
+              disabled={Boolean(authProviderLoading)}
+              className="flex min-h-[50px] items-center justify-center gap-2.5 rounded-lg bg-nav text-sm font-bold text-white hover:bg-nav-active disabled:cursor-wait disabled:opacity-75 dark:border dark:border-nav-line"
             >
-              <Building2 className="w-3.5 h-3.5 text-slate-500 dark:text-neutral-400" />
-              <span>Enterprise SSO (SAML / OIDC)</span>
+              {authProviderLoading === 'github' && <Loader2 className="h-4 w-4 animate-spin" />}
+              {authProviderLoading === 'github' ? 'Connecting to GitHub…' : 'Continue with GitHub'}
             </button>
-          )}
-        </div>
-
-        {/* Divider Line */}
-        <div className="relative py-1">
-          <div className="border-t border-slate-200 dark:border-neutral-800" />
-        </div>
-
-        {/* Email & Password Form */}
-        <form onSubmit={handleEmailPasswordSubmit} className="space-y-4">
-          {authMode === 'signup' && (
-            <div>
-              <label className="block text-sm font-medium text-slate-800 dark:text-neutral-200 mb-1.5">
-                Full name
-              </label>
-              <input
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Pushkar Shahi"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-600 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white transition text-sm"
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium text-slate-800 dark:text-neutral-200 mb-1.5">
-              Email
-            </label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@domain.com"
-              className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-600 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white transition text-sm"
-            />
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={Boolean(authProviderLoading)}
+              className={`${buttonSecondary} min-h-[50px] font-bold`}
+            >
+              {authProviderLoading === 'google' && <Loader2 className="h-4 w-4 animate-spin" />}
+              {authProviderLoading === 'google' ? 'Connecting to Google…' : 'Continue with Google'}
+            </button>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-sm font-medium text-slate-800 dark:text-neutral-200">
-                Password
-              </label>
-              {authMode === 'signin' && (
-                <button
-                  type="button"
-                  onClick={() => setShowForgotPassword(true)}
-                  className="text-xs text-slate-500 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
-                >
-                  Forgot your password?
-                </button>
-              )}
-            </div>
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full h-11 pl-3.5 pr-10 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-neutral-600 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white transition text-sm font-mono"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:text-neutral-500 dark:hover:text-neutral-300 p-1"
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
+          <div className="flex items-center gap-3 text-sm text-muted">
+            <span className="h-px flex-1 bg-line" />
+            <span>or use your email</span>
+            <span className="h-px flex-1 bg-line" />
           </div>
 
-          {/* Primary Submit Button (ElevenLabs Clean Solid Style) */}
-          <button
-            type="submit"
-            disabled={isSubmitting || !password.trim()}
-            className="w-full h-11 rounded-xl font-semibold text-sm transition-all duration-200 bg-neutral-400 text-white hover:bg-neutral-500 disabled:bg-neutral-300 dark:bg-neutral-700 dark:hover:bg-neutral-600 dark:disabled:bg-neutral-800 dark:text-white dark:disabled:text-neutral-500 shadow-sm active:scale-[0.99] disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer mt-2"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{authMode === 'signin' ? 'Signing in...' : 'Signing up...'}</span>
-              </>
-            ) : (
-              <span>{authMode === 'signin' ? 'Sign in' : 'Sign up'}</span>
+          <form onSubmit={handleEmailPasswordSubmit} className="flex flex-col gap-4">
+            {isSignup && (
+              <label className="flex flex-col gap-1.5 text-sm font-semibold">
+                Your name
+                <input type="text" name="name" autoComplete="name" value={fullName} onChange={(e) => setFullName(e.target.value)} className={`${field} min-h-[48px] font-normal`} />
+              </label>
             )}
-          </button>
-        </form>
+            <label className="flex flex-col gap-1.5 text-sm font-semibold">
+              Email
+              <input type="email" name="email" autoComplete="email" required={isSignup} value={email} onChange={(e) => setEmail(e.target.value)} className={`${field} min-h-[48px] font-normal`} />
+            </label>
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="password" className="text-sm font-semibold">Password</label>
+                {!isSignup && (
+                  <button type="button" onClick={() => setShowForgotPassword(true)} className="text-sm text-link underline-offset-4 hover:underline">
+                    Forgot your password?
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  id="password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={isSignup ? 'new-password' : 'current-password'}
+                  required
+                  minLength={isSignup ? 6 : undefined}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className={`${field} min-h-[48px] min-w-0 flex-1`}
+                />
+                <button type="button" onClick={() => setShowPassword(!showPassword)} aria-pressed={showPassword} className={`${buttonSecondary} min-h-[48px] w-[76px]`}>
+                  {showPassword ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              {isSignup && <span className="text-sm text-muted">Use at least 6 characters.</span>}
+            </div>
 
-        {/* Switch Link Footer */}
-        <div className="pt-2 text-center text-sm text-slate-600 dark:text-neutral-400">
-          {authMode === 'signin' ? (
-            <>
-              Don't have an account?{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('signup');
-                  setError(null);
-                }}
-                className="text-slate-950 dark:text-white font-medium underline underline-offset-4 hover:opacity-85 transition cursor-pointer"
-              >
-                Sign up
-              </button>
-            </>
-          ) : (
-            <>
-              Already registered?{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('signin');
-                  setError(null);
-                }}
-                className="text-slate-950 dark:text-white font-medium underline underline-offset-4 hover:opacity-85 transition cursor-pointer"
-              >
-                Sign in
-              </button>
-            </>
-          )}
-        </div>
+            <button type="submit" disabled={isSubmitting || !password.trim()} className={`${buttonPrimary} min-h-[50px] text-base font-bold`}>
+              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isSubmitting ? (isSignup ? 'Creating account…' : 'Signing in…') : isSignup ? 'Create account' : 'Sign in'}
+            </button>
+          </form>
 
-        {/* Legal & Compliance Links (Required for Google OAuth Verification & Commercial Ads) */}
-        <div className="pt-4 text-center text-xs text-slate-400 dark:text-neutral-500 flex items-center justify-center gap-3">
-          <button 
-            type="button" 
-            onClick={() => setShowTerms(true)}
-            className="hover:underline hover:text-slate-600 dark:hover:text-neutral-300 transition"
-          >
-            Terms of Service
-          </button>
-          <span>•</span>
-          <button 
-            type="button" 
-            onClick={() => setShowPrivacy(true)}
-            className="hover:underline hover:text-slate-600 dark:hover:text-neutral-300 transition"
-          >
-            Privacy Policy
-          </button>
+          <div className="flex flex-wrap items-center gap-x-2 text-sm">
+            <span className="text-muted">{isSignup ? 'Already have an account?' : 'New to IssueToPR?'}</span>
+            <button type="button" onClick={switchMode} className="min-h-[44px] font-bold text-link underline underline-offset-4">
+              {isSignup ? 'Sign in' : 'Create an account'}
+            </button>
+          </div>
+
+          <div className="flex gap-5 text-sm text-muted">
+            <button type="button" onClick={() => setShowTerms(true)} className="min-h-[36px] hover:underline">Terms of Service</button>
+            <button type="button" onClick={() => setShowPrivacy(true)} className="min-h-[36px] hover:underline">Privacy Policy</button>
+          </div>
         </div>
-      </div>
+      </main>
 
       {/* Forgot Password / Recovery Modal */}
       {showForgotPassword && (
@@ -557,25 +371,6 @@ export function AuthGate({ children }: AuthGateProps) {
                 To reset an email password, enter your account email and contact support at <span className="font-mono text-slate-800 dark:text-neutral-200">support@issuetopr.dev</span> or ask your organization administrator.
               </p>
             </div>
-
-            {isLocalDev && (
-              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400 text-[11px] space-y-1.5 font-mono">
-                <div className="font-bold uppercase tracking-wider text-[10px]">Localhost Dev Master Key</div>
-                <div className="flex items-center justify-between">
-                  <span>mwps@1534</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPassword('mwps@1534');
-                      setShowForgotPassword(false);
-                    }}
-                    className="underline hover:opacity-80"
-                  >
-                    Auto-fill
-                  </button>
-                </div>
-              </div>
-            )}
 
             <button
               type="button"
@@ -657,13 +452,6 @@ export function AuthGate({ children }: AuthGateProps) {
           </div>
         </div>
       )}
-
-      {/* Enterprise SSO Login Modal */}
-      <SSOLoginModal
-        isOpen={isSsoOpen}
-        onClose={() => setIsSsoOpen(false)}
-        onSuccess={() => setIsAuthenticated(true)}
-      />
     </div>
   );
 }

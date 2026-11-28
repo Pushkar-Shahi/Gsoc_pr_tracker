@@ -8,24 +8,39 @@ from typing import Optional, Dict, Any
 
 from app.core.config import settings
 
-# Dedicated password specified by user
-APP_PASSWORD: str = getattr(settings, "APP_PASSWORD", "mwps@1534")
 SECRET_KEY: bytes = settings.SECRET_KEY.encode("utf-8")
 TOKEN_EXPIRY_SECONDS: int = 60 * 60 * 24 * 30  # 30 days session validity
+# Raise this to sign everyone out. 2: earlier tokens could be obtained without a password.
+SESSION_VERSION: int = 2
 
 def verify_password(plain_password: str) -> bool:
-    """Verifies user input against the required platform password."""
-    if not plain_password:
+    """Checks the owner's master password. Always False unless APP_PASSWORD is configured."""
+    expected = settings.APP_PASSWORD
+    if not plain_password or not expected:
         return False
-    # Use hmac.compare_digest to prevent timing attacks
-    return hmac.compare_digest(plain_password.strip(), APP_PASSWORD)
+    return hmac.compare_digest(plain_password.strip().encode("utf-8"), expected.encode("utf-8"))
+
+def hash_password(password: str) -> str:
+    """Salted scrypt hash, stored as 'salt:digest' in hex."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1)
+    return f"{salt.hex()}:{digest.hex()}"
+
+def check_password(password: str, stored: Optional[str]) -> bool:
+    """True only if the password matches the stored hash. Accounts without a hash never match."""
+    if not stored or ":" not in stored:
+        return False
+    salt_hex, digest_hex = stored.split(":", 1)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt_hex), n=2**14, r=8, p=1)
+    return hmac.compare_digest(digest.hex(), digest_hex)
 
 def generate_session_token(subject: str = "default-user", claims: Optional[Dict[str, Any]] = None) -> str:
     """Generates a tamper-proof cryptographically signed session token with optional claims."""
     payload: Dict[str, Any] = {
         "sub": subject,
         "exp": int(time.time()) + TOKEN_EXPIRY_SECONDS,
-        "nonce": secrets.token_hex(8)
+        "nonce": secrets.token_hex(8),
+        "ver": SESSION_VERSION
     }
     if claims:
         payload.update(claims)
@@ -58,7 +73,7 @@ def decode_session_token(token: str) -> Optional[Dict[str, Any]]:
         payload_bytes = base64.urlsafe_b64decode(b64_payload + "=" * (-len(b64_payload) % 4))
         payload = json.loads(payload_bytes.decode('utf-8'))
         
-        if payload.get("exp", 0) < int(time.time()):
+        if payload.get("exp", 0) < int(time.time()) or payload.get("ver") != SESSION_VERSION:
             return None
             
         return payload

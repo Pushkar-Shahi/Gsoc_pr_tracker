@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,7 +27,21 @@ from tests.e2e.conftest import make_session_token
 
 
 def _sign_stripe_payload(payload_bytes: bytes, secret: str = "whsec_mock_stripe_webhook_secret_2026") -> str:
-    return hmac.new(secret.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
+    timestamp = int(time.time())
+    digest = hmac.new(secret.encode("utf-8"), f"{timestamp}.".encode("utf-8") + payload_bytes, hashlib.sha256).hexdigest()
+    return f"t={timestamp},v1={digest}"
+
+
+async def _make_platform_admin(user_id: str, is_admin: bool = True) -> None:
+    """Switching plans without paying is an administrator tool."""
+    factory = await get_session_factory()
+    async with factory() as session:
+        user = await session.get(User, user_id)
+        if not user:
+            user = User(id=user_id, github_username=f"adm_{uuid.uuid4().hex[:10]}")
+            session.add(user)
+        user.is_superuser = is_admin
+        await session.commit()
 
 
 def get_test_token(user_id: str, username: str, org_id: str, tier: str = "starter") -> str:
@@ -150,6 +165,7 @@ async def test_simulate_tier_transition():
     org_id = f"org_sim_{uuid.uuid4().hex[:8]}"
     user_id = f"usr_sim_{uuid.uuid4().hex[:8]}"
     token = get_test_token(user_id=user_id, username="sim_user", org_id=org_id)
+    await _make_platform_admin(user_id)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -368,11 +384,13 @@ async def test_starter_monthly_task_quota_enforced():
         assert err["monthly_limit"] == 5
 
         # Upgrade to pro
+        await _make_platform_admin(user_id)
         await client.post(
             "/api/v1/billing/simulate-tier",
             headers={"Authorization": f"Bearer {token}"},
             json={"tier": "pro"}
         )
+        await _make_platform_admin(user_id, is_admin=False)  # administrators also skip quotas
 
         # Retry selecting issue with Pro tier -> Should bypass quota check!
         pro_resp = await client.post(
@@ -435,9 +453,9 @@ async def test_upi_config_endpoint():
         resp = await client.get("/api/v1/billing/upi/config")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["upi_vpa"] == "8116710520@ibl"
-        assert data["payee_name"] == "Pushkar Shahi"
-        assert data["qr_image_url"] == "/phonepe-upi-qr.jpg"
+        assert data["upi_vpa"] == "test-payee@upi"
+        assert data["payee_name"] == "Test Payee"
+        assert data["qr_image_url"] == "/test-upi-qr.png"
         assert data["currency"] == "INR"
         assert data["autopay_available"] is False
         assert data["plan_pricing"]["pro"]["monthly"] == 100
@@ -669,15 +687,13 @@ async def test_reverse_free_trial_15_days_onboarding_and_expiration():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # 1. Fresh signup provisions 15-day Pro trial
-        login_resp = await client.post(
-            "/api/v1/auth/google/dev-login",
-            json={"email": unique_email, "name": "Trial Contributor"},
+        credentials = {"email": unique_email, "password": "trial-password-1"}
+        signup_resp = await client.post(
+            "/api/v1/auth/signup", json={**credentials, "name": "Trial Contributor"}
         )
-        assert login_resp.status_code == 200
-        login_data = login_resp.json()
-        assert login_data["tier"] == "pro"
-        token = login_data["token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        assert signup_resp.status_code == 200
+        headers = {"Authorization": f"Bearer {signup_resp.json()['token']}"}
+        assert (await client.get("/api/v1/auth/me", headers=headers)).json()["tier"] == "pro"
 
         # 2. Verify subscription summary reports 15-day active trial
         sub_resp = await client.get("/api/v1/billing/subscription", headers=headers)
@@ -721,12 +737,10 @@ async def test_reverse_free_trial_15_days_onboarding_and_expiration():
         assert expired_sub["monthly_task_limit"] == 5
 
         # 7. Signing in again must NOT grant a second free trial
-        relogin_resp = await client.post(
-            "/api/v1/auth/google/dev-login",
-            json={"email": unique_email, "name": "Trial Contributor"},
-        )
+        relogin_resp = await client.post("/api/v1/auth/login", json=credentials)
         assert relogin_resp.status_code == 200
-        assert relogin_resp.json()["tier"] == "starter"
+        relogin_headers = {"Authorization": f"Bearer {relogin_resp.json()['token']}"}
+        assert (await client.get("/api/v1/auth/me", headers=relogin_headers)).json()["tier"] == "starter"
 
 
 @pytest.mark.asyncio

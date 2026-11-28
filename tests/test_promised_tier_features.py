@@ -1009,4 +1009,233 @@ async def test_fast_discovery_sync_grouped_search_and_returns_total_discovered()
         assert res["items_synced"] == res["total_discovered"]
 
 
+def test_github_client_extract_json_array_nested_brackets_and_pr_ref_match():
+    """Verify nested brackets inside PR titles don't truncate linked-PR HTML JSON extraction."""
+    from app.services.github_client import GitHubClient
 
+    html = (
+        '<script type="application/json">'
+        '{"closedByPullRequestsReferences":{"nodes":[{"number":43953,'
+        '"title":"fix: [Bug] handle [nested] headers","state":"OPEN","author":{"login":"dev"}}]}}'
+        "</script>"
+    )
+    nodes = GitHubClient._extract_json_array_after(html, "closedByPullRequestsReferences")
+    assert len(nodes) == 1
+    assert nodes[0]["number"] == 43953
+
+    assert GitHubClient._pr_ref_matches_issue({"title": "Fixes #43954", "body": ""}, 43954) is True
+    assert GitHubClient._pr_ref_matches_issue({"title": "PR for version 43954", "body": ""}, 43954) is False
+
+
+@pytest.mark.asyncio
+async def test_discovery_refreshes_stub_repo_metadata_and_uses_verified_language():
+    """Verify stub 0-star repos get backfilled and ranking summary uses repo primary language."""
+    from app.services.discovery_service import DiscoveryService
+
+    session_factory = await get_session_factory()
+    suffix = uuid.uuid4().hex[:6]
+    async with session_factory() as db:
+        repo = Repository(
+            owner="WikiEducationFoundation",
+            name=f"stub-{suffix}",
+            full_name=f"WikiEducationFoundation/stub-{suffix}",
+            html_url=f"https://github.com/WikiEducationFoundation/stub-{suffix}",
+            default_branch="main",
+            primary_language="Python",
+            license_spdx=None,
+            stars_count=0,
+        )
+        db.add(repo)
+        await db.commit()
+
+        gh = MagicMock()
+        gh.get_repository = AsyncMock(
+            return_value={
+                "language": "Ruby",
+                "stargazers_count": 1800,
+                "license": {"spdx_id": "MIT", "name": "MIT License"},
+                "archived": False,
+                "default_branch": "master",
+            }
+        )
+        gh.get_issue_linked_prs = AsyncMock(return_value=[])
+
+        svc = DiscoveryService(db=db, github_client=gh)
+        item = {
+            "id": int(uuid.uuid4().int % 900_000_000) + 100_000_000,
+            "number": 7315,
+            "title": "Words added on user profiles",
+            "body": "Fix rounding logic in Ruby backend.",
+            "html_url": f"https://github.com/WikiEducationFoundation/stub-{suffix}/issues/7315",
+            "repository_url": f"https://api.github.com/repos/WikiEducationFoundation/stub-{suffix}",
+            "state": "open",
+            "user": {"login": "contributor"},
+            "labels": [],
+            "assignees": [],
+            "comments": 0,
+        }
+        ingested = await svc._ingest_issue_item(item, language="Python", prechecked_linked_prs=[])
+        assert ingested is not None
+        assert repo.primary_language == "Ruby"
+        assert repo.stars_count == 1800
+        assert repo.license_spdx == "MIT"
+        assert "in Ruby." in (ingested.ai_summary or "")
+        reasons = (ingested.ranking_breakdown or {}).get("reasons", [])
+        assert any("Verified open-source license: MIT." in r for r in reasons)
+
+
+@pytest.mark.asyncio
+async def test_personal_workspace_velocity_includes_unassigned_and_user_tasks():
+    """Verify personal workspace velocity includes user/unassigned PRs and ignores merged changes-requested."""
+    uid = f"usr_pv_{uuid.uuid4().hex[:8]}"
+    oid = f"org_pv_{uuid.uuid4().hex[:8]}"
+    token = _make_tenant_token(uid, f"pv_{uid}", oid, tier="team")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        session_factory = await get_session_factory()
+        async with session_factory() as db:
+            db.add(User(id=uid, github_username=f"pv_{uid}"))
+            db.add(Organization(id=oid, name="Personal Workspace", slug=oid, is_personal=True, billing_tier="team"))
+            db.add(Membership(id=f"mem_{uuid.uuid4().hex[:8]}", user_id=uid, org_id=oid, role="owner"))
+
+            repo_id = f"rep_pv_{uuid.uuid4().hex[:8]}"
+            db.add(
+                Repository(
+                    id=repo_id,
+                    owner="pv-org",
+                    name="app",
+                    full_name=f"pv-org/app-{uuid.uuid4().hex[:6]}",
+                    html_url="https://github.com/pv-org/app",
+                    primary_language="Python",
+                    license_spdx="MIT",
+                    stars_count=100,
+                )
+            )
+            iss1, iss2, iss3 = (f"iss_pv_{uuid.uuid4().hex[:8]}" for _ in range(3))
+            for idx, iss_id in enumerate((iss1, iss2, iss3), start=1):
+                db.add(
+                    Issue(
+                        id=iss_id,
+                        repository_id=repo_id,
+                        github_id=int(uuid.uuid4().int % 900_000_000) + 100_000_000,
+                        issue_number=idx,
+                        title=f"Issue {idx}",
+                        html_url=f"https://github.com/pv-org/app/issues/{idx}",
+                    )
+                )
+            await db.flush()
+            now = datetime.utcnow()
+            # 1: Merged PR under org tenant
+            db.add(Task(
+                id=f"tsk_pv1_{uuid.uuid4().hex[:8]}", tenant_id=oid, user_id=uid, issue_id=iss1,
+                workflow_state="MERGED_OR_CLOSED", pr_number=1, pr_url="https://github.com/pv-org/app/pull/1",
+                pr_state="closed", pr_merged=True, pr_ci_status="success", pr_review_status="APPROVED",
+                created_at=now - timedelta(hours=4), updated_at=now,
+            ))
+            # 2: Imported open PR with tenant_id=None and CHANGES_REQUESTED + failure CI
+            db.add(Task(
+                id=f"tsk_pv2_{uuid.uuid4().hex[:8]}", tenant_id=None, user_id=uid, issue_id=iss2,
+                workflow_state="COLLABORATIVE_WORK", pr_number=2, pr_url="https://github.com/pv-org/app/pull/2",
+                pr_state="open", pr_merged=False, pr_ci_status="failure", pr_review_status="CHANGES_REQUESTED",
+                created_at=now - timedelta(hours=2), updated_at=now,
+            ))
+            # 3: Merged PR that previously had CHANGES_REQUESTED (should NOT count toward open changes_requested)
+            db.add(Task(
+                id=f"tsk_pv3_{uuid.uuid4().hex[:8]}", tenant_id="default-org", user_id=uid, issue_id=iss3,
+                workflow_state="MERGED_OR_CLOSED", pr_number=3, pr_url="https://github.com/pv-org/app/pull/3",
+                pr_state="closed", pr_merged=True, pr_ci_status=None, pr_review_status="CHANGES_REQUESTED",
+                created_at=now - timedelta(hours=6), updated_at=now,
+            ))
+            await db.commit()
+
+        vel_res = await client.get(
+            f"/api/v1/organizations/{oid}/velocity",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert vel_res.status_code == 200
+        vel = vel_res.json()
+        assert vel["total_prs"] == 3
+        assert vel["merged_prs"] == 2
+        assert vel["open_prs"] == 1
+        assert vel["changes_requested_prs"] == 1
+        assert vel["merge_rate_pct"] == 66.7
+        assert vel["ci_pass_rate_pct"] == 50.0
+
+
+@pytest.mark.asyncio
+async def test_discovery_batch_pr_check_excludes_linked_prs():
+    """Verify batch GraphQL PR check excludes issues with open PRs when a GitHub token is configured."""
+    from app.services.discovery_service import DiscoveryService
+
+    session_factory = await get_session_factory()
+    async with session_factory() as db:
+        gh = MagicMock()
+        gh.token = "ghp_test_token"
+        gh.rate_limit_remaining = 4900
+        gh.rate_limit_limit = 5000
+        gh.get_repo_issues = AsyncMock(return_value=[])
+
+        suffix = uuid.uuid4().hex[:6]
+        repo_fn = f"zulip/repo-{suffix}"
+        id_with_pr = int(uuid.uuid4().int % 900_000_000) + 100_000_000
+        id_clean = int(uuid.uuid4().int % 900_000_000) + 100_000_000
+
+        async def fake_search(query: str, page: int = 1, per_page: int = 20):
+            if "org:zulip" in query:
+                return {
+                    "items": [
+                        {
+                            "id": id_with_pr,
+                            "number": 101,
+                            "title": "Issue already claimed by open PR",
+                            "body": "Needs fix",
+                            "html_url": f"https://github.com/{repo_fn}/issues/101",
+                            "repository_url": f"https://api.github.com/repos/{repo_fn}",
+                            "state": "open",
+                            "user": {"login": "reporter"},
+                            "labels": [],
+                            "assignees": [],
+                            "comments": 0,
+                        },
+                        {
+                            "id": id_clean,
+                            "number": 102,
+                            "title": "Truly available issue",
+                            "body": "Needs fix",
+                            "html_url": f"https://github.com/{repo_fn}/issues/102",
+                            "repository_url": f"https://api.github.com/repos/{repo_fn}",
+                            "state": "open",
+                            "user": {"login": "reporter"},
+                            "labels": [],
+                            "assignees": [],
+                            "comments": 0,
+                        },
+                    ]
+                }
+            return {"items": []}
+
+        gh.search_issues = AsyncMock(side_effect=fake_search)
+        gh.get_issues_linked_prs_batch = AsyncMock(
+            return_value={
+                ("zulip", f"repo-{suffix}", 101): [{"number": 999, "state": "open"}],
+                ("zulip", f"repo-{suffix}", 102): [],
+            }
+        )
+        gh.get_repository = AsyncMock(
+            return_value={
+                "language": "Python",
+                "stargazers_count": 500,
+                "license": {"spdx_id": "Apache-2.0", "name": "Apache 2.0"},
+                "archived": False,
+                "default_branch": "main",
+            }
+        )
+
+        svc = DiscoveryService(db=db, github_client=gh)
+        await svc.run_discovery_sync(force_refresh=True, page_limit=1)
+
+        with_pr = (await db.execute(select(Issue).where(Issue.github_id == id_with_pr))).scalar_one_or_none()
+        clean = (await db.execute(select(Issue).where(Issue.github_id == id_clean))).scalar_one_or_none()
+        assert with_pr is None
+        assert clean is not None

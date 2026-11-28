@@ -4,23 +4,22 @@ export type ThemeMode = 'light' | 'dark';
 
 export const THEME_COLORS = {
   dark: {
-    bg: '#080c14',
-    text: '#f1f5f9'
+    bg: '#0E1420',
+    text: '#EEF2F8'
   },
   light: {
-    bg: '#edf2f7',
-    text: '#0f172a'
+    bg: '#F3F5F8',
+    text: '#16202F'
   }
 };
 
+/** Light unless the person has switched to dark with the theme button. */
 export function getInitialTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'dark';
+  if (typeof window === 'undefined') return 'light';
   try {
-    const saved = localStorage.getItem('theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
   } catch {
-    return 'dark';
+    return 'light';
   }
 }
 
@@ -95,24 +94,7 @@ export function useTheme() {
   const [theme, setThemeState] = useState<ThemeMode>(getInitialTheme);
 
   useEffect(() => {
-    // Initial sync
     applyTheme(theme);
-
-    // Listen to OS system preference changes if user hasn't explicitly set a preference
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = (e: MediaQueryListEvent) => {
-      const saved = localStorage.getItem('theme');
-      if (!saved) {
-        const newTheme: ThemeMode = e.matches ? 'dark' : 'light';
-        withDisabledTransitions(() => {
-          applyTheme(newTheme);
-          setThemeState(newTheme);
-        });
-      }
-    };
-
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
   }, [theme]);
 
   const toggleTheme = () => {

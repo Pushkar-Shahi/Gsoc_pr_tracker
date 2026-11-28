@@ -33,6 +33,7 @@ def get_sanitized_environment(base_dir: Path, custom_env: Optional[Dict[str, str
 
     # Enforce safe execution defaults
     clean_env["CI"] = "true"
+    clean_env["PYTHONDONTWRITEBYTECODE"] = "1"  # test runs must not leave files that would be published
     clean_env["PAGER"] = "cat"
     clean_env["PYTHONPATH"] = f".:{str(base_dir)}:{clean_env.get('PYTHONPATH', '')}".strip(":")
     clean_env["NODE_ENV"] = "test"
