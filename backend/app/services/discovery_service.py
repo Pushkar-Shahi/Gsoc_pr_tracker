@@ -231,18 +231,11 @@ class DiscoveryService:
         # Stale unselected issue cleanup:
         # If we successfully ingested fresh candidate issues, purge older unselected issues
         # so they don't pile up, while strictly preserving any issue where user clicked "Select Issue" (Task exists).
-        # If no issues were ingested (e.g. GitHub rate limits), ensure target org fallback issues exist!
         if newly_ingested_ids:
             try:
                 await self._remove_stale_issues(newly_ingested_ids)
             except Exception as purge_err:
                 logger.warning(f"Error removing stale issues: {purge_err}")
-        else:
-            try:
-                from app.services.seed_data import ensure_target_org_seed_issues
-                await ensure_target_org_seed_issues(self.db)
-            except Exception as seed_err:
-                logger.warning(f"Error ensuring target org seed issues: {seed_err}")
 
         # Audit event
         audit = AuditLog(

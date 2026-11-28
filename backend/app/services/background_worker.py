@@ -472,22 +472,9 @@ class BackgroundWorkerService:
             return
         try:
             await asyncio.sleep(2.0)
-            async with self.session_factory() as db:
-                open_cnt = (
-                    await db.execute(
-                        select(func.count(Issue.id)).where(
-                            Issue.state == "open",
-                            Issue.is_eligible.is_(True),
-                            Issue.has_open_pr.is_(False),
-                            Issue.is_reserved.is_(False),
-                        )
-                    )
-                ).scalar() or 0
-            if open_cnt == 0:
-                logger.info("Inbox empty on startup; restoring target org issues...")
-                from app.services.seed_data import ensure_target_org_seed_issues
-                async with self.session_factory() as db:
-                    await ensure_target_org_seed_issues(db)
+            if await self._has_empty_eligible_inbox():
+                logger.info("Inbox empty on startup; scanning GitHub now...")
+                await self.trigger_cron_scan()
         except asyncio.CancelledError:
             pass
         except Exception as e:

@@ -63,12 +63,8 @@ async def seed_initial_data_if_needed():
 
         logger.info("Platform settings verified. Ready for PR & Contribution tracking.")
 
-        # Seed and ensure target organizations (Zulip, Learning Equality, Rocket.Chat, CircuitVerse, Wikimedia)
-        try:
-            from app.services.seed_data import ensure_target_org_seed_issues
-            await ensure_target_org_seed_issues(session)
-        except Exception as seed_err:
-            logger.warning(f"Error seeding target organizations: {seed_err}")
+        from app.services.sample_cleanup import remove_sample_issues
+        await remove_sample_issues(session)
 
         # Purge unselected issues belonging to older showcase orgs (NumFOCUS, PSF, DeepChem, Kornia)
         try:
