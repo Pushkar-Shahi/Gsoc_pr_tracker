@@ -178,7 +178,8 @@ async def test_task_validation_sse_endpoint():
             id=user_id,
             github_username=f"fleet_{uuid.uuid4().hex[:6]}",
             name="Fleet Admin",
-            email="fleet@example.com"
+            email="fleet@example.com",
+            is_superuser=True  # running commands on the server is an administrator action
         )
         session.add(user)
         org = Organization(id=org_id, name="Fleet Test Org", slug=org_id, billing_tier="pro")

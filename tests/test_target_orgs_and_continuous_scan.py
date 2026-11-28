@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 import pytest
 import uuid
 from unittest.mock import AsyncMock, MagicMock
@@ -43,6 +44,7 @@ async def test_continuous_scan_purges_unselected_issues_and_preserves_selected()
             html_url=f"https://github.com/{repo.full_name}/issues/1001",
             state="open",
             is_eligible=True,
+            last_verified_at=datetime.utcnow() - timedelta(days=30),
         )
         db.add(unselected_issue)
 

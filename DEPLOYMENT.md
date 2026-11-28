@@ -7,7 +7,7 @@ This guide covers everything required to deploy, configure, scale, and maintain 
 ## 1. Production Architecture Overview
 
 The platform is designed to be **operationally lean and cloud-native**:
-- **Unified Single Container**: The multi-stage [`Dockerfile`](file:///Users/shahi/Desktop/PROJECT/issue-to-pr-platform/Dockerfile) compiles the React frontend into static assets and packages them directly into a Python 3.12 slim runtime. FastAPI serves both the REST API and the React SPA on `$PORT`, eliminating CORS and separate frontend hosting bills.
+- **Unified Single Container**: The multi-stage [`Dockerfile`](Dockerfile) compiles the React frontend into static assets and packages them directly into a Python 3.12 slim runtime. FastAPI serves both the REST API and the React SPA on `$PORT`, eliminating CORS and separate frontend hosting bills.
 - **Unprivileged Runtime**: Runs under system user `appuser` (UID 10001) for strict container security.
 - **Dynamic Database Normalization**: Translates `postgres://` or `postgresql://` connection strings from Render, Railway, Supabase, Neon, or AWS RDS to `postgresql+asyncpg://` automatically.
 - **Graceful Fault Tolerance**: Falls back cleanly to local Git worktrees if Docker is absent, in-memory queues if Redis is offline, and cached high-value bounties if Polar.sh API is unreachable.
@@ -46,9 +46,11 @@ Render automatically provisions a managed PostgreSQL database and builds the con
 
 1. Push your repository to GitHub.
 2. In the [Render Dashboard](https://dashboard.render.com), click **New +** &rarr; **Blueprint**.
-3. Select your repository. Render will automatically detect [`render.yaml`](file:///Users/shahi/Desktop/PROJECT/issue-to-pr-platform/render.yaml).
+3. Select your repository. Render will automatically detect [`render.yaml`](render.yaml).
 4. Fill in the required environment variables:
-   - `SECRET_KEY`: Generate via `openssl rand -hex 32`.
+   - `SECRET_KEY`: Render generates this. Elsewhere, create one with `openssl rand -hex 32`. The server will not start in production without it.
+   - `APP_PASSWORD`: A long, new password for the owner/admin account. Empty switches that login off.
+   - `GITHUB_WEBHOOK_SECRET`: Webhooks are rejected until this is set.
    - `GITHUB_CLIENT_ID` & `GITHUB_CLIENT_SECRET`: From your GitHub App.
    - `STRIPE_SECRET_KEY` & `STRIPE_WEBHOOK_SECRET`: From your Stripe Dashboard.
 5. Click **Apply**. Render will automatically build the image, run database migrations, and deploy the application.
@@ -60,11 +62,12 @@ Railway provides zero-config Docker builds and instant Postgres add-ons:
 
 1. Install the Railway CLI or use the web dashboard at [railway.app](https://railway.app).
 2. Create a new project and add a **PostgreSQL** database service.
-3. Link your GitHub repository. Railway detects [`railway.toml`](file:///Users/shahi/Desktop/PROJECT/issue-to-pr-platform/railway.toml) and [`Dockerfile`](file:///Users/shahi/Desktop/PROJECT/issue-to-pr-platform/Dockerfile).
+3. Link your GitHub repository. Railway detects [`railway.toml`](railway.toml) and [`Dockerfile`](Dockerfile).
 4. Under **Variables**, attach the database reference:
    ```env
    DATABASE_URL=${{Postgres.DATABASE_URL}}
-   SECRET_KEY=replace_with_openssl_rand_hex_32
+   SECRET_KEY=<output of: openssl rand -hex 32>
+   APP_PASSWORD=<a long, new password>
    ENVIRONMENT=production
    ```
 5. Deploy. The healthcheck probe (`/api/health`) will verify readiness before routing traffic.
@@ -78,7 +81,7 @@ Fly.io runs applications globally close to users on lightweight micro-VMs:
    ```bash
    fly auth login
    ```
-2. Launch the application using the included [`fly.toml`](file:///Users/shahi/Desktop/PROJECT/issue-to-pr-platform/fly.toml):
+2. Launch the application using the included [`fly.toml`](fly.toml):
    ```bash
    fly launch --no-deploy
    ```
@@ -91,6 +94,7 @@ Fly.io runs applications globally close to users on lightweight micro-VMs:
    ```bash
    fly secrets set SECRET_KEY=$(openssl rand -hex 32) \
                    ENVIRONMENT=production \
+                   APP_PASSWORD=... \
                    STRIPE_SECRET_KEY=sk_live_... \
                    GITHUB_CLIENT_ID=... \
                    GITHUB_CLIENT_SECRET=...
@@ -113,7 +117,7 @@ For on-premises Linux servers or AWS EC2 / DigitalOcean Droplets:
 2. Copy the production environment template:
    ```bash
    cp .env.production.example .env
-   nano .env # Set your real domain, SECRET_KEY, and Stripe/GitHub credentials
+   nano .env # Set your real domain, SECRET_KEY, APP_PASSWORD, POSTGRES_PASSWORD, and Stripe/GitHub credentials
    ```
 3. Start the stack in detached mode:
    ```bash

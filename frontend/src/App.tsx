@@ -1,10 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
-import { 
-  Layers, GitPullRequest, ShieldCheck, Search, 
-  Coins, Menu, Share2, X
-} from 'lucide-react';
+import { Activity, GitBranch, Search, Share2, X } from 'lucide-react';
 
-import { Issue, Task, PlatformSettings, DiscoveryStatus, AuditLog, SubscriptionInfo } from './types';
+import { Issue, Task, PlatformSettings, AuditLog, SubscriptionInfo } from './types';
 import * as api from './api';
 
 import { Header } from './components/Header';
@@ -13,10 +10,10 @@ import { IssueInbox } from './components/IssueInbox';
 import { NotificationsPanel } from './components/NotificationsPanel';
 import { MobileDrawer } from './components/MobileDrawer';
 import { promptPWAInstall } from './registerSW';
+import { describeTask } from './utils/workState';
 
 // Lazy-loaded secondary views for high performance & minimal bundle size
-const TrackedIssuesView = lazy(() => import('./components/TrackedIssuesView').then(m => ({ default: m.TrackedIssuesView })));
-const PullRequestsView = lazy(() => import('./components/PullRequestsView').then(m => ({ default: m.PullRequestsView })));
+const MyWork = lazy(() => import('./components/MyWork').then(m => ({ default: m.MyWork })));
 const ActivityHistoryView = lazy(() => import('./components/ActivityHistoryView').then(m => ({ default: m.ActivityHistoryView })));
 const BillingView = lazy(() => import('./components/BillingView').then(m => ({ default: m.BillingView })));
 const SettingsView = lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
@@ -28,14 +25,14 @@ const SupportUpiModal = lazy(() => import('./components/SupportUpiModal').then(m
 function TabLoadingSkeleton() {
   return (
     <div className="w-full py-20 flex flex-col items-center justify-center space-y-3 animate-fade-in">
-      <div className="w-8 h-8 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
-      <span className="text-xs font-mono text-slate-400 dark:text-neutral-500">Loading module...</span>
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-primary" />
+      <span className="text-sm text-muted">Loading…</span>
     </div>
   );
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<'issues' | 'tracker' | 'prs' | 'history' | 'billing' | 'settings' | 'admin'>('issues');
+  const [activeTab, setActiveTab] = useState<'issues' | 'work' | 'history' | 'billing' | 'settings' | 'admin'>('issues');
   const [isInstallable, setIsInstallable] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [planTier, setPlanTier] = useState<string>('pro');
@@ -60,7 +57,6 @@ export function App() {
   // Tracked Items & PRs
   const [tasks, setTasks] = useState<Task[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
-  const [discoveryStatus, setDiscoveryStatus] = useState<DiscoveryStatus | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
   // Issue Finder State
@@ -68,10 +64,13 @@ export function App() {
   const [totalIssues, setTotalIssues] = useState(0);
   const [loadingIssues, setLoadingIssues] = useState(false);
   const [loadingMoreIssues, setLoadingMoreIssues] = useState(false);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [issuesError, setIssuesError] = useState<string | null>(null);
+  const [, setCurrentPage] = useState(1);
+  const pageSize = 25;
   const [selectedIssueModal, setSelectedIssueModal] = useState<Issue | null>(null);
-  const [issueFilters, setIssueFilters] = useState<Record<string, any>>({ availability: 'available', unassigned_only: true });
+  const [issueFilters, setIssueFilters] = useState<Record<string, any>>({ availability: 'available', unassigned_only: true, sort_by: 'rank' });
+  // The sign-in scan reads the filters from here. Depending on the state would restart the whole page load on every filter change.
+  const latestIssueFilters = useRef(issueFilters);
 
   // Sync and UI state
   const [isSyncing, setIsSyncing] = useState(false);
@@ -126,27 +125,19 @@ export function App() {
 
   // 1. Fetch initial platform settings, logs, tracked tasks, and subscription
   const loadInitialData = useCallback(async () => {
-    try {
-      const [sett, disc, logs, tList, sub] = await Promise.all([
-        api.fetchSettings(),
-        api.fetchDiscoveryStatus(),
-        api.fetchAuditLogs(),
-        api.fetchTasks(),
-        api.fetchSubscriptionInfo().catch(() => null),
-      ]);
-      setSettings(sett);
-      setDiscoveryStatus(disc);
-      setAuditLogs(logs);
-      setTasks(tList);
-      if (sub) {
+    // Each part loads on its own, so one failure does not blank the others.
+    const load = <T,>(request: Promise<T>, apply: (value: T) => void) =>
+      request.then(apply).catch((err: Error) => showToast(err.message));
+    await Promise.all([
+      load(api.fetchSettings(), setSettings),
+      load(api.fetchAuditLogs(), setAuditLogs),
+      load(api.fetchTasks(), setTasks),
+      api.fetchSubscriptionInfo().then((sub) => {
+        if (!sub) return;
         setSubscriptionInfo(sub);
-        if (sub.tier) {
-          setPlanTier(sub.tier);
-        }
-      }
-    } catch (err: any) {
-      console.error('Failed to load initial platform metadata:', err);
-    }
+        if (sub.tier) setPlanTier(sub.tier);
+      }).catch(() => {}),
+    ]);
   }, []);
 
   useEffect(() => {
@@ -171,6 +162,7 @@ export function App() {
   // 2. Fetch discovered issues for the Issue Finder
   const loadIssues = useCallback(async (filters: Record<string, any> = {}, size: number = 25) => {
     setLoadingIssues(true);
+    setIssuesError(null);
     setCurrentPage(1);
     try {
       const res = await api.fetchIssues({
@@ -182,8 +174,10 @@ export function App() {
       setIssues(fetched);
       setTotalIssues(res.total || 0);
       return { count: fetched.length, total: res.total || 0 };
-    } catch (err) {
-      console.error('Failed to load issues for finder:', err);
+    } catch (err: any) {
+      setIssues([]);
+      setTotalIssues(0);
+      setIssuesError(err.message);
       return { count: 0, total: 0 };
     } finally {
       setLoadingIssues(false);
@@ -196,6 +190,7 @@ export function App() {
     if (issues.length >= totalIssues) return;
 
     setLoadingMoreIssues(true);
+    setIssuesError(null);
     const nextPage = Math.floor(issues.length / pageSize) + 1;
     try {
       const res = await api.fetchIssues({
@@ -212,24 +207,19 @@ export function App() {
         setCurrentPage(nextPage);
       }
       setTotalIssues(res.total || 0);
-    } catch (err) {
-      console.error('Failed to load more issues:', err);
+    } catch (err: any) {
+      setIssuesError(err.message);
     } finally {
       setLoadingMoreIssues(false);
     }
   }, [loadingIssues, loadingMoreIssues, issues.length, totalIssues, pageSize, issueFilters]);
 
-  const handlePageSizeChange = (newSize: number) => {
-    setPageSize(newSize);
-    loadIssues(issueFilters, newSize);
-  };
-
   const refreshTasks = useCallback(async () => {
     try {
       const tList = await api.fetchTasks();
       setTasks(tList);
-    } catch (err) {
-      console.error('Failed to refresh tasks:', err);
+    } catch (err: any) {
+      showToast(err.message);
     }
   }, []);
 
@@ -247,7 +237,7 @@ export function App() {
     try {
       const scanRes = await api.triggerCronRunNow();
       // Silently refresh issues without flashing or resetting cards
-      api.fetchIssues({ page: 1, page_size: pageSize, ...issueFilters }).then(freshRes => {
+      api.fetchIssues({ page: 1, page_size: pageSize, ...latestIssueFilters.current }).then(freshRes => {
         if (freshRes.items && freshRes.items.length > 0) {
           setIssues(freshRes.items);
           setTotalIssues(freshRes.total || freshRes.items.length);
@@ -256,16 +246,16 @@ export function App() {
       window.dispatchEvent(new CustomEvent('issuetopr-cron-completed', { detail: scanRes }));
       const synced = scanRes?.last_issues_synced ?? scanRes?.discovered ?? 0;
       showToast(`✓ 24/7 GSoC scan complete: synced ${synced} open issues.`);
-    } catch (err) {
-      console.warn('Auto login discovery scan warning:', err);
+    } catch (err: any) {
+      showToast(`Could not check for new issues: ${err.message}`);
       window.dispatchEvent(new CustomEvent('issuetopr-cron-completed', { detail: null }));
     }
-  }, [issueFilters, loadIssues, pageSize]);
+  }, [loadIssues, pageSize]);
 
   useEffect(() => {
     let active = true;
     loadInitialData();
-    loadIssues({ availability: 'available', unassigned_only: true }).then((result) => {
+    loadIssues({ availability: 'available', unassigned_only: true, sort_by: 'rank' }).then((result) => {
       if (!active) return;
       let alreadyScanned = false;
       try {
@@ -349,23 +339,23 @@ export function App() {
     }
   };
 
-  // Select an issue from Issue Finder to track/work on
+  // Add an issue from Find issues to My work
   const handleSelectIssue = async (issueId: string) => {
     try {
-      showToast('Tracking selected issue in dashboard...');
       const task = await api.selectIssue(issueId);
       await refreshTasks();
-      showToast(`✓ Issue #${task.issue?.issue_number || ''} added to Tracked Items!`);
-      setActiveTab('tracker');
+      showToast(`Issue #${task.issue?.issue_number || ''} added to My work`);
       api.fetchAuditLogs().then(setAuditLogs).catch(() => {});
+      return true;
     } catch (err: any) {
       const msg = err.message || '';
-      if (msg.includes('limit') || msg.includes('quota') || msg.includes('402') || msg.includes('QUOTA_EXCEEDED')) {
+      if (err.status === 402 || /limit|quota/i.test(msg)) {
         setUpgradeReason(msg);
         setUpgradeModalOpen(true);
       } else {
-        showToast(`Notice: ${msg}`);
+        showToast(`Could not add the issue: ${msg}`);
       }
+      return false;
     }
   };
 
@@ -394,6 +384,7 @@ export function App() {
 
   // Handle filter change in Issue Finder
   const handleFilterChange = (filters: Record<string, any>) => {
+    latestIssueFilters.current = filters;
     setIssueFilters(filters);
     loadIssues(filters, pageSize);
   };
@@ -473,37 +464,28 @@ export function App() {
     }
   };
 
-  const totalPRs = tasks.filter(t => Boolean(t.pr_number || t.pr_url)).length;
-  const unreadNotificationsCount = auditLogs.filter(l => !readLogIds.has(l.id)).length;
+  const needsYou = tasks.filter(t => describeTask(t).group === 'you').length;
+
+  const mobileNav = [
+    { id: 'issues', label: 'Find issues', Icon: Search, badge: 0 },
+    { id: 'work', label: 'My work', Icon: GitBranch, badge: needsYou },
+    { id: 'history', label: 'Activity', Icon: Activity, badge: 0 },
+  ] as const;
 
   return (
-    <div 
-      className="min-h-screen bg-[#080c14] text-neutral-100 flex font-sans selection:bg-blue-500 selection:text-white relative overflow-x-clip"
-    >
-        {/* Atmospheric Liquid Ambient Glow Orbs (Desktop Only - Disabled on mobile to lock 120 FPS) */}
-        <div className="fixed inset-0 pointer-events-none overflow-hidden z-0 hidden md:block" style={{ contain: 'strict' }}>
-          <div className="ambient-orb-indigo -top-32 -left-32 opacity-25" />
-          <div className="ambient-orb-cyan top-1/4 -right-32 opacity-20" />
-          <div className="ambient-orb-emerald -bottom-32 left-1/3 opacity-15" />
-        </div>
-
-        {/* Toast Notification */}
+    <div className="relative flex min-h-screen overflow-x-clip bg-ground font-sans text-ink">
         {toastMessage && (
-          <div className="fixed bottom-24 sm:bottom-6 right-4 sm:right-6 z-50 bg-[#0c101a] border border-white/20 text-white px-4 py-3 rounded-2xl shadow-2xl text-xs flex items-center gap-2.5 animate-bounce">
-            <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
-            <span>{toastMessage}</span>
+          <div role="status" className="fixed bottom-24 right-4 z-[60] max-w-sm rounded-lg bg-nav px-4 py-3 text-sm text-white shadow-lg animate-fade-in sm:right-6 md:bottom-6">
+            {toastMessage}
           </div>
         )}
 
-        {/* Persistent Left Sidebar (Desktop) - Collapsible & Viewport-Locked */}
-        <div className={`hidden md:block transition-all duration-300 ease-in-out shrink-0 ${isSidebarCollapsed ? 'w-20' : 'w-64'}`}>
+        {/* Left menu (desktop) */}
+        <div className={`hidden shrink-0 transition-all duration-300 ease-in-out md:block ${isSidebarCollapsed ? 'w-20' : 'w-60'}`}>
           <Sidebar
             activeTab={activeTab}
             setActiveTab={setActiveTab}
-            totalIssues={totalIssues}
-            totalPRs={totalPRs}
-            trackedTasksCount={tasks.length}
-            onOpenUpgrade={() => setUpgradeModalOpen(true)}
+            needsYou={needsYou}
             onOpenSupportUpi={() => setSupportUpiModalOpen(true)}
             isCollapsed={isSidebarCollapsed}
             onToggleCollapse={handleToggleSidebar}
@@ -512,13 +494,8 @@ export function App() {
         </div>
 
         {/* Main Content Area */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-          {/* Top Header */}
+        <div className="flex min-h-screen min-w-0 flex-1 flex-col">
           <Header
-            discoveryStatus={discoveryStatus}
-            settings={settings}
-            onRefreshDiscovery={handleSyncAll}
-            isSyncing={isSyncing}
             activeTab={activeTab}
             setActiveTab={setActiveTab as any}
             onLock={api.logout}
@@ -535,42 +512,45 @@ export function App() {
           />
 
           {/* Main Content Container */}
-          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 pb-28 md:pb-12">
+          <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 pb-28 sm:px-8 md:pb-12">
+            {api.isStaticDemo() && (
+              <p className="mb-4 rounded-lg border border-line bg-warn-soft px-4 py-2 text-sm">
+                Demo copy: what you see is sample data, and nothing is saved to a server.
+              </p>
+            )}
             <Suspense fallback={<TabLoadingSkeleton />}>
               {activeTab === 'issues' && (
                 <IssueInbox
                   issues={issues}
+                  tasks={tasks}
                   loading={loadingIssues}
                   loadingMore={loadingMoreIssues}
+                  loadError={issuesError}
                   hasMore={issues.length < totalIssues}
                   onLoadMore={handleLoadMoreIssues}
-                  pageSize={pageSize}
-                  onPageSizeChange={handlePageSizeChange}
                   totalIssues={totalIssues}
                   onSelectIssue={handleSelectIssue}
                   onOpenDetails={(issue) => setSelectedIssueModal(issue)}
                   onCompleteIssue={handleCompleteIssue}
                   onFilterChange={handleFilterChange}
+                  onOpenMyWork={() => setActiveTab('work')}
                   isAdmin={Boolean(subscriptionInfo?.is_admin)}
                 />
               )}
 
-              {activeTab === 'tracker' && (
-                <TrackedIssuesView
+              {activeTab === 'work' && (
+                <MyWork
                   tasks={tasks}
+                  isAdmin={Boolean(subscriptionInfo?.is_admin)}
+                  isSyncing={isSyncing}
+                  onSyncAll={handleSyncAll}
                   onTrackUrl={handleTrackUrl}
                   onSyncItem={handleSyncItem}
                   onUntrackItem={handleUntrackItem}
                   onImportAuthorPRs={handleImportAuthorPRs}
-                />
-              )}
-
-              {activeTab === 'prs' && (
-                <PullRequestsView
-                  tasks={tasks}
                   onRefreshTasks={refreshTasks}
-                  onUntrackItem={handleUntrackItem}
-                  onImportAuthorPRs={handleImportAuthorPRs}
+                  onNotify={showToast}
+                  onFindIssues={() => setActiveTab('issues')}
                 />
               )}
 
@@ -612,113 +592,53 @@ export function App() {
 
         {/* iOS Safari PWA Install Instruction Banner */}
         {showIosInstallGuide && (
-          <aside aria-label="Install App" className="fixed bottom-20 left-4 right-4 z-50 p-4 rounded-2xl bg-slate-900/95 dark:bg-neutral-900/95 text-white backdrop-blur-xl border border-white/20 shadow-2xl animate-fade-in flex items-start gap-3 md:hidden">
-            <div className="w-9 h-9 rounded-xl bg-blue-500/20 text-blue-400 border border-blue-400/30 flex items-center justify-center shrink-0 mt-0.5">
-              <Share2 className="w-5 h-5" />
-            </div>
-            <div className="flex-1 text-xs space-y-1">
-              <div className="font-bold text-sm flex items-center justify-between">
-                <span>Install Issue-to-PR App</span>
+          <aside aria-label="Install App" className="fixed bottom-20 left-4 right-4 z-50 flex items-start gap-3 rounded-xl bg-nav p-4 text-white shadow-lg animate-fade-in md:hidden">
+            <Share2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+            <div className="flex-1 space-y-1 text-sm">
+              <div className="flex items-center justify-between font-bold">
+                <span>Install the IssueToPR app</span>
                 <button
                   type="button"
+                  aria-label="Close"
                   onClick={() => {
                     setShowIosInstallGuide(false);
                     try { localStorage.setItem('dismissed_ios_install_guide', 'true'); } catch {}
                   }}
-                  className="p-1 text-neutral-400 hover:text-white rounded-lg transition"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-nav-text"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-              <p className="text-neutral-300 leading-relaxed">
-                Tap the <strong className="text-white">Share</strong> button in Safari's toolbar, then scroll down and tap <strong className="text-white">"Add to Home Screen"</strong>.
+              <p className="text-nav-text">
+                Tap the <strong>Share</strong> button in Safari, then choose <strong>Add to Home Screen</strong>.
               </p>
             </div>
           </aside>
         )}
 
-        {/* Mobile Bottom Navigation Bar (iOS / Android Ergonomic 4-Tab Bar - GPU Accelerated) */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#030303]/95 backdrop-blur-md border-t border-slate-200 dark:border-white/10 px-2 py-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-lg shadow-slate-900/5 dark:shadow-black/40 transform-gpu gpu-layer">
-          <div className="grid grid-cols-4 gap-1 text-[11px] font-medium text-center">
-            {/* 1. Find Issues */}
+        {/* Bottom menu (phones) */}
+        <nav aria-label="Main" className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-3 gap-1 border-t border-line bg-surface px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:hidden">
+          {mobileNav.map(({ id, label, Icon, badge }) => (
             <button
-              onClick={() => setActiveTab('issues')}
-              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition min-h-[48px] active:scale-95 ${
-                activeTab === 'issues'
-                  ? 'text-blue-600 bg-blue-50 border border-blue-200 dark:text-white dark:bg-white/10 dark:border-white/20 font-bold'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white'
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              aria-current={activeTab === id ? 'page' : undefined}
+              className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-xs ${
+                activeTab === id ? 'bg-primary-soft font-bold text-link' : 'text-muted'
               }`}
             >
-              <div className="relative">
-                <Search className="w-5 h-5 mb-0.5" />
-                {totalIssues > 0 && (
-                  <span className="absolute -top-1 -right-2 px-1.5 py-0.2 rounded-full bg-blue-600 text-white dark:bg-white dark:text-black text-[9px] font-bold">
-                    {totalIssues > 99 ? '99+' : totalIssues}
+              <span className="relative">
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                {badge > 0 && (
+                  <span aria-label={`${badge} need you`} className="absolute -right-3 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-badge px-1 text-[10px] font-bold text-badge-ink">
+                    {badge}
                   </span>
                 )}
-              </div>
-              <span>Issues</span>
+              </span>
+              <span>{label}</span>
             </button>
-
-            {/* 2. Tracked Items */}
-            <button
-              onClick={() => setActiveTab('tracker')}
-              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition min-h-[48px] active:scale-95 ${
-                activeTab === 'tracker'
-                  ? 'text-purple-600 bg-purple-50 border border-purple-200 dark:text-white dark:bg-white/10 dark:border-white/20 font-bold'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white'
-              }`}
-            >
-              <div className="relative">
-                <Layers className="w-5 h-5 mb-0.5" />
-                {tasks.length > 0 && (
-                  <span className="absolute -top-1 -right-2 px-1.5 py-0.2 rounded-full bg-purple-600 text-white dark:bg-white dark:text-black text-[9px] font-bold">
-                    {tasks.length}
-                  </span>
-                )}
-              </div>
-              <span>Tracked</span>
-            </button>
-
-            {/* 4. Pull Requests */}
-            <button
-              onClick={() => setActiveTab('prs')}
-              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition min-h-[48px] active:scale-95 ${
-                activeTab === 'prs'
-                  ? 'text-teal-600 bg-teal-50 border border-teal-200 dark:text-white dark:bg-white/10 dark:border-white/20 font-bold'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white'
-              }`}
-            >
-              <div className="relative">
-                <GitPullRequest className="w-5 h-5 mb-0.5" />
-                {totalPRs > 0 && (
-                  <span className="absolute -top-1 -right-2 px-1.5 py-0.2 rounded-full bg-teal-600 text-white dark:bg-white dark:text-black text-[9px] font-bold">
-                    {totalPRs}
-                  </span>
-                )}
-              </div>
-              <span>PRs</span>
-            </button>
-
-            {/* 5. More Menu Drawer Toggle */}
-            <button
-              onClick={() => setIsMobileDrawerOpen(true)}
-              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition min-h-[48px] active:scale-95 ${
-                ['history', 'billing', 'settings', 'admin'].includes(activeTab) || isMobileDrawerOpen
-                  ? 'text-blue-600 bg-blue-50 border border-blue-200 dark:text-white dark:bg-white/10 dark:border-white/20 font-bold'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white'
-              }`}
-              title="More views and settings"
-            >
-              <div className="relative">
-                <Menu className="w-5 h-5 mb-0.5" />
-                {['history', 'billing', 'settings', 'admin'].includes(activeTab) && (
-                  <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-blue-500 ring-2 ring-white dark:ring-black" />
-                )}
-              </div>
-              <span>More</span>
-            </button>
-          </div>
+          ))}
         </nav>
 
         {/* Mobile Slide-Over Navigation Drawer */}

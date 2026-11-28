@@ -18,6 +18,7 @@ export function RunnersView() {
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchRunnerList = async () => {
     try {
@@ -27,8 +28,9 @@ export function RunnersView() {
       ]);
       setRunners(data);
       setJobs(jobList);
-    } catch (err) {
-      console.error('Error fetching runners:', err);
+      setError(null);
+    } catch (err: any) {
+      setError(err.message);
     } finally {
       setLoading(false);
       setIsRefreshing(false);
@@ -66,8 +68,9 @@ export function RunnersView() {
       const result = await registerRunner(newRunnerName.trim(), newRunnerOS);
       setCreatedToken(result.runner_token);
       await fetchRunnerList();
-    } catch (err) {
-      console.error('Failed to register runner:', err);
+    } catch (err: any) {
+      setShowRegisterModal(false);
+      setError(err.message);
     } finally {
       setIsRegistering(false);
     }
@@ -75,8 +78,12 @@ export function RunnersView() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to deregister and revoke this runner?')) return;
-    await deleteRunner(id);
-    setRunners(prev => prev.filter(r => r.id !== id));
+    try {
+      await deleteRunner(id);
+      setRunners(prev => prev.filter(r => r.id !== id));
+    } catch (err: any) {
+      setError(err.message);
+    }
   };
 
   const copyToClipboard = (text: string) => {
@@ -130,6 +137,8 @@ export function RunnersView() {
           </button>
         </div>
       </div>
+
+      {error && <p role="alert" className="rounded-xl border border-rose-500/40 bg-bad-soft px-4 py-3 text-sm text-bad">{error}</p>}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

@@ -133,6 +133,7 @@ async def track_item(
 
         if not issue:
             issue = Issue(
+                imported_by_user=True,
                 repository_id=repository.id,
                 github_id=pr_data.get("id", item_number),
                 issue_number=item_number,
@@ -235,6 +236,7 @@ async def track_item(
 
         if not issue:
             issue = Issue(
+                imported_by_user=True,
                 repository_id=repository.id,
                 github_id=issue_data.get("id", item_number),
                 issue_number=item_number,
@@ -300,7 +302,10 @@ async def track_item(
         return final_res.scalar_one()
 
 @router.post("/sync-all")
-async def sync_all_tracked_items(db: AsyncSession = Depends(get_db)):
+async def sync_all_tracked_items(
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db)
+):
     """
     Synchronizes all tracked PRs and issues with real-time GitHub status.
     """
@@ -309,7 +314,7 @@ async def sync_all_tracked_items(db: AsyncSession = Depends(get_db)):
     # 1. Sync PRs
     pr_tasks_stmt = select(Task).options(
         selectinload(Task.issue).selectinload(Issue.repository)
-    ).where(Task.pr_number.isnot(None))
+    ).where(Task.pr_number.isnot(None), Task.tenant_id == ctx.organization.id)
     res = await db.execute(pr_tasks_stmt)
     pr_tasks = res.scalars().all()
 
@@ -324,7 +329,7 @@ async def sync_all_tracked_items(db: AsyncSession = Depends(get_db)):
     # 2. Sync Tracked Issues (tasks without pr_number)
     issue_tasks_stmt = select(Task).options(
         selectinload(Task.issue).selectinload(Issue.repository)
-    ).where(Task.pr_number.is_(None))
+    ).where(Task.pr_number.is_(None), Task.tenant_id == ctx.organization.id)
     i_res = await db.execute(issue_tasks_stmt)
     tracked_issue_tasks = i_res.scalars().all()
 
@@ -356,12 +361,13 @@ async def sync_all_tracked_items(db: AsyncSession = Depends(get_db)):
 @router.delete("/all")
 async def untrack_all_items(
     scope: str = Query("all", description="'all', 'merged', 'issues', or 'prs'"),
+    ctx: TenantContext = Depends(get_current_tenant),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Removes tracked items based on scope ('all', 'merged', 'issues', 'prs').
     """
-    stmt = select(Task)
+    stmt = select(Task).where(Task.tenant_id == ctx.organization.id)
     if scope == "merged":
         stmt = stmt.where(or_(Task.pr_merged == True, Task.workflow_state == "MERGED_OR_CLOSED"))
     elif scope == "issues":
@@ -376,6 +382,8 @@ async def untrack_all_items(
         audit = AuditLog(
             task_id=t.id,
             issue_id=t.issue_id,
+            tenant_id=ctx.organization.id,
+            user_id=ctx.user.id,
             action="TRACKER_ITEM_REMOVED",
             actor="USER",
             details={"scope": scope, "task_id": t.id, "pr_number": t.pr_number}
@@ -441,15 +449,20 @@ async def import_author_prs(
             repo_res = await db.execute(repo_stmt)
             repository = repo_res.scalar_one_or_none()
             if not repository:
+                repo_data = await gh.get_repository(owner, repo_name)
+                lic_data = repo_data.get("license") if isinstance(repo_data, dict) else None
+                raw_spdx = lic_data.get("spdx_id") if isinstance(lic_data, dict) else None
                 repository = Repository(
                     owner=owner,
                     name=repo_name,
                     full_name=full_name,
                     html_url=f"https://github.com/{full_name}",
-                    default_branch="main",
-                    primary_language="Python",
-                    stars_count=0,
-                    open_issues_count=0
+                    default_branch=(repo_data.get("default_branch", "main") if isinstance(repo_data, dict) else "main"),
+                    primary_language=(repo_data.get("language") if isinstance(repo_data, dict) else None) or "Python",
+                    license_spdx=None if raw_spdx in (None, "", "NOASSERTION") else raw_spdx,
+                    license_name=lic_data.get("name") if isinstance(lic_data, dict) else None,
+                    stars_count=(repo_data.get("stargazers_count", 0) if isinstance(repo_data, dict) else 0),
+                    open_issues_count=(repo_data.get("open_issues_count", 0) if isinstance(repo_data, dict) else 0),
                 )
                 db.add(repository)
                 await db.flush()
@@ -465,7 +478,8 @@ async def import_author_prs(
             title = item.get("title") or f"Pull Request #{item_number}"
             body = item.get("body") or ""
             author = (item.get("user", {}) or {}).get("login") or username
-            is_merged = (item_state == "closed")
+            pr_meta = item.get("pull_request") or {}
+            is_merged = bool(pr_meta.get("merged_at")) if "merged_at" in pr_meta else (item_state == "closed")
             pr_state = item_state
             branch_name = f"pr-{item_number}"
 
@@ -476,6 +490,7 @@ async def import_author_prs(
 
             if not issue:
                 issue = Issue(
+                    imported_by_user=True,
                     repository_id=repository.id,
                     github_id=item.get("id", item_number),
                     issue_number=item_number,
@@ -557,11 +572,15 @@ async def import_author_prs(
     }
 
 @router.delete("/{task_id}")
-async def untrack_item(task_id: str, db: AsyncSession = Depends(get_db)):
+async def untrack_item(
+    task_id: str,
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db)
+):
     """
     Removes a tracked item from the tracker dashboard.
     """
-    stmt = select(Task).where(Task.id == task_id)
+    stmt = select(Task).where(Task.id == task_id, Task.tenant_id == ctx.organization.id)
     res = await db.execute(stmt)
     task = res.scalar_one_or_none()
     if not task:
@@ -570,6 +589,8 @@ async def untrack_item(task_id: str, db: AsyncSession = Depends(get_db)):
     audit = AuditLog(
         task_id=task.id,
         issue_id=task.issue_id,
+        tenant_id=ctx.organization.id,
+        user_id=ctx.user.id,
         action="TRACKER_ITEM_REMOVED",
         actor="USER",
         details={"task_id": task_id, "pr_number": task.pr_number}
@@ -580,11 +601,14 @@ async def untrack_item(task_id: str, db: AsyncSession = Depends(get_db)):
     return {"status": "success", "message": "Item removed from tracker."}
 
 @router.get("/stats")
-async def get_tracker_stats(db: AsyncSession = Depends(get_db)):
+async def get_tracker_stats(
+    ctx: TenantContext = Depends(get_current_tenant),
+    db: AsyncSession = Depends(get_db)
+):
     """
     Returns high-level statistics for the tracker dashboard.
     """
-    tasks_res = await db.execute(select(Task))
+    tasks_res = await db.execute(select(Task).where(Task.tenant_id == ctx.organization.id))
     all_tasks = tasks_res.scalars().all()
 
     total_tracked = len(all_tasks)

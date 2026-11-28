@@ -265,13 +265,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         preferred_ai_provider: preferredModel,
       });
       setSaveMessage('✓ Platform settings saved successfully.');
-      if (token.trim()) {
-        localStorage.setItem('issuetopr_github_token', token.trim());
-        setToken('');
-      }
+      setToken('');
       setTimeout(() => setSaveMessage(null), 5000);
     } catch (err: any) {
-      setSaveMessage(`Settings saved locally. Note: ${err.message}`);
+      setSaveMessage(`Could not save your settings. ${err.message}`);
       setTimeout(() => setSaveMessage(null), 6000);
     } finally {
       setSaving(false);
@@ -320,9 +317,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Save Message Notification */}
       {saveMessage && (
-        <div className="bg-[#0c101a] border border-emerald-500/30 text-emerald-300 rounded-xl p-3.5 text-xs flex items-center justify-between shadow-lg">
+        <div
+          role={saveMessage.startsWith('✓') ? 'status' : 'alert'}
+          className={`border rounded-xl p-3.5 text-xs flex items-center justify-between shadow-lg ${saveMessage.startsWith('✓') ? 'bg-[#0c101a] border-emerald-500/30 text-emerald-300' : 'bg-bad-soft border-bad text-bad font-semibold'}`}
+        >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            {saveMessage.startsWith('✓') && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
             <span>{saveMessage}</span>
           </div>
           <button onClick={() => setSaveMessage(null)} className="text-neutral-400 hover:text-white">

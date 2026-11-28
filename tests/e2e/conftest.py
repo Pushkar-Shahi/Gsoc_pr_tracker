@@ -35,13 +35,13 @@ if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
 # 2. Configure isolated test database
-test_db_url = f"postgresql+asyncpg://{os.getenv('USER', 'shahi')}@localhost:5432/issuetopr_test"
+test_db_url = os.environ["DATABASE_URL"]  # chosen once in tests/conftest.py
 os.environ["DATABASE_URL"] = test_db_url
 
 from app.core.config import settings
 settings.DATABASE_URL = test_db_url
 
-from app.core.security import SECRET_KEY, generate_session_token, verify_session_token
+from app.core.security import SECRET_KEY, SESSION_VERSION, generate_session_token, verify_session_token
 from app.db.database import create_tables, get_session_factory, init_engine
 from app.main import app
 
@@ -81,7 +81,8 @@ def make_session_token(
     payload: Dict[str, Any] = {
         "sub": subject,
         "exp": int(time.time()) + expires_in,
-        "nonce": secrets.token_hex(8)
+        "nonce": secrets.token_hex(8),
+        "ver": SESSION_VERSION
     }
     if claims:
         payload.update(claims)

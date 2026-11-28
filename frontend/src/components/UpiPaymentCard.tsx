@@ -50,8 +50,8 @@ export const UpiPaymentCard: React.FC<UpiPaymentCardProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedRecord, setSubmittedRecord] = useState<UpiPaymentRequest | null>(null);
 
-  const upiVpa = upiConfig?.upi_vpa || '8116710520@ibl';
-  const payeeName = upiConfig?.payee_name || 'Pushkar Shahi';
+  const upiVpa = upiConfig?.upi_vpa || '';
+  const payeeName = upiConfig?.payee_name || '';
 
   const effectiveAmount = mode === 'plan' ? (fixedAmountInr ?? 100) : Math.max(1, Number(supportAmount) || 0);
 
@@ -145,6 +145,15 @@ export const UpiPaymentCard: React.FC<UpiPaymentCardProps> = ({
     }
   };
 
+  // Without a payment ID there is nothing safe to show: a QR code would pay nobody, or the wrong person.
+  if (!upiVpa) {
+    return (
+      <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600 dark:border-white/10 dark:bg-[#0c101a] dark:text-neutral-300">
+        UPI payments are not set up on this server.
+      </p>
+    );
+  }
+
   return (
     <div className="rounded-2xl bg-white dark:bg-[#0c101a] border border-slate-200 dark:border-white/10 shadow-sm dark:shadow-xl overflow-hidden">
       {/* Top Banner */}
@@ -178,8 +187,8 @@ export const UpiPaymentCard: React.FC<UpiPaymentCardProps> = ({
             </div>
             <p className="text-xs text-slate-600 dark:text-neutral-300 mt-0.5">
               {mode === 'support'
-                ? <>100% funds GSoC server & GitHub API hosting • Pay directly to <span className="font-mono font-semibold text-slate-900 dark:text-white">{upiVpa}</span> ({payeeName}).</>
-                : <>Pay directly to <span className="font-mono font-semibold text-slate-900 dark:text-white">{upiVpa}</span> ({payeeName}) via PhonePe, GPay, Paytm, or BHIM.</>}
+                ? <>100% funds GSoC server & GitHub API hosting • Pay directly to <span className="font-mono font-semibold text-slate-900 dark:text-white">{upiVpa}</span>{payeeName && <> ({payeeName})</>}.</>
+                : <>Pay directly to <span className="font-mono font-semibold text-slate-900 dark:text-white">{upiVpa}</span>{payeeName && <> ({payeeName})</>} via PhonePe, GPay, Paytm, or BHIM.</>}
             </p>
           </div>
         </div>

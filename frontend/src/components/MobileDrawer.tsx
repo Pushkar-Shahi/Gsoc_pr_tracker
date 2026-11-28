@@ -52,7 +52,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   const workflowItems = [
     {
       id: 'history',
-      label: 'Activity Timeline & Audit',
+      label: 'Activity',
       icon: History,
       desc: 'Chronological triage and PR event logs'
     },
@@ -278,7 +278,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                 <div>
                   <div className="text-xs font-bold">Support via UPI</div>
                   <div className="text-[10px] text-amber-800/80 dark:text-amber-200/80">
-                    Scan amount-locked QR or pay 8116710520@ibl
+                    Pay with any UPI app
                   </div>
                 </div>
               </div>

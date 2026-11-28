@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select, func, desc
+from sqlalchemy import select, func, desc, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -608,6 +608,7 @@ async def sync_org_private_repositories(
             )
             if not existing_iss:
                 db.add(Issue(
+                    imported_by_user=True,
                     id=f"iss-{uuid.uuid4().hex[:8]}",
                     tenant_id=org_id,
                     user_id=ctx.user.id,
@@ -660,13 +661,8 @@ async def get_team_pr_velocity(
     """Returns centralized PR velocity, CI health, merge rates, and contributor breakdown for a Team org."""
     await _verify_org_membership(db, ctx.user.id, org_id, require_admin=False)
 
-    tasks_stmt = (
-        select(Task)
-        .options(selectinload(Task.issue).selectinload(Issue.repository))
-        .where(Task.tenant_id == org_id)
-        .order_by(desc(Task.updated_at))
-    )
-    tasks = (await db.execute(tasks_stmt)).scalars().all()
+    org_res = await db.execute(select(Organization).where(Organization.id == org_id))
+    org = org_res.scalar_one_or_none()
 
     mem_stmt = (
         select(Membership)
@@ -674,6 +670,24 @@ async def get_team_pr_velocity(
         .where(Membership.org_id == org_id)
     )
     memberships = (await db.execute(mem_stmt)).scalars().all()
+
+    is_solo_personal = bool(org and org.is_personal and len(memberships) <= 1)
+    task_scope = (
+        or_(
+            Task.tenant_id == org_id,
+            Task.user_id == ctx.user.id,
+        )
+        if is_solo_personal
+        else (Task.tenant_id == org_id)
+    )
+
+    tasks_stmt = (
+        select(Task)
+        .options(selectinload(Task.issue).selectinload(Issue.repository))
+        .where(task_scope)
+        .order_by(desc(Task.updated_at))
+    )
+    tasks = (await db.execute(tasks_stmt)).scalars().all()
 
     member_stats: Dict[str, Dict[str, Any]] = {}
     for m in memberships:
@@ -695,7 +709,7 @@ async def get_team_pr_velocity(
     total_prs = len(pr_tasks)
     merged_prs = [t for t in pr_tasks if t.pr_merged]
     open_prs = [t for t in pr_tasks if not t.pr_merged and t.pr_state != "closed"]
-    changes_requested = [t for t in pr_tasks if t.pr_review_status == "CHANGES_REQUESTED"]
+    changes_requested = [t for t in open_prs if t.pr_review_status == "CHANGES_REQUESTED"]
     ci_evaluated = [t for t in pr_tasks if t.pr_ci_status in ("success", "failure")]
     ci_passing = [t for t in ci_evaluated if t.pr_ci_status == "success"]
 

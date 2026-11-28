@@ -265,21 +265,13 @@ class BillingService:
 
     @staticmethod
     def verify_webhook_signature(payload_bytes: bytes, sig_header: Optional[str]) -> bool:
-        """Verifies Stripe HMAC signature or test secret."""
+        """Verifies a Stripe signature, including its timestamp."""
         if not sig_header:
             return False
 
         secret = settings.STRIPE_WEBHOOK_SECRET
         if not secret:
             return False
-
-        # In simulation/mock mode with custom test headers
-        if secret.startswith("whsec_mock") or secret == "test_secret":
-            # Compute standard HMAC SHA256
-            expected = hmac.new(secret.encode("utf-8"), payload_bytes, hashlib.sha256).hexdigest()
-            # Allow direct match or t=... header format
-            if sig_header == expected or f"v1={expected}" in sig_header:
-                return True
 
         try:
             stripe.Webhook.construct_event(payload_bytes, sig_header, secret)

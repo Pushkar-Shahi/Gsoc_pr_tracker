@@ -27,7 +27,7 @@ The Phase 1 automated test suite is built on four core tenets:
 ## 3. Directory Layout
 
 ```
-/Users/shahi/Desktop/PROJECT/issue-to-pr-platform/
+issue-to-pr-platform/
 ├── TEST_INFRA.md                       <- This infrastructure specification
 ├── TEST_READY.md                       <- Readiness summary and execution commands
 ├── pytest.ini                          <- Root pytest configuration

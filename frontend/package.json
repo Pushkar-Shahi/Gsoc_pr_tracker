@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check": "node checks/workState.check.ts && node checks/serverErrors.check.ts"
   },
   "dependencies": {
     "lucide-react": "^1.61.0",

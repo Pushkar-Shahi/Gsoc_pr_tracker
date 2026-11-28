@@ -11,6 +11,14 @@ export { getWebsiteInternalSchedule, recordManualCronScan, formatCountdownSec, T
 
 const API_BASE = '/api/v1';
 
+// A copy built for a static host has no server. Only a build that says so may make up data to demonstrate itself.
+export const isStaticDemo = () => import.meta.env.VITE_DEMO_MODE === 'true';
+
+// Older versions kept the GitHub token in the browser.
+if (!isStaticDemo()) {
+  try { localStorage.removeItem('issuetopr_github_token'); } catch {}
+}
+
 const AUTH_TOKEN_KEY = 'issuetopr_auth_token';
 let onUnauthorizedCallback: (() => void) | null = null;
 
@@ -52,10 +60,16 @@ export function isAuthenticated(): boolean {
 export async function loginWithPassword(password: string, email?: string): Promise<string> {
   const trimmed = password.trim();
   const trimmedEmail = email?.trim().toLowerCase();
-  try {
-    const body: Record<string, any> = { password: trimmed };
-    if (trimmedEmail) body.email = trimmedEmail;
+  const body: Record<string, any> = { password: trimmed };
+  if (trimmedEmail) body.email = trimmedEmail;
 
+  if (!isStaticDemo()) {
+    const data = await fromServer('/auth/login', sendJson(body));
+    setAuthToken(data.token);
+    return data.token;
+  }
+
+  try {
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -77,8 +91,8 @@ export async function loginWithPassword(password: string, email?: string): Promi
     // Fallback for static GitHub Pages hosting where /api/v1 is not a live server
   }
 
-  // Client-side fallback authentication (for GitHub Pages static host)
-  if (trimmed === 'mwps@1534' || (trimmedEmail && trimmed.length >= 6)) {
+  // Client-side fallback authentication (demo builds only)
+  if (trimmedEmail && trimmed.length >= 6) {
     const clientToken = `client_session_${Date.now()}_${Math.random().toString(36).substring(2)}`;
     setAuthToken(clientToken);
     return clientToken;
@@ -90,6 +104,11 @@ export async function loginWithPassword(password: string, email?: string): Promi
 export async function signupWithEmail(email: string, password: string, name?: string): Promise<string> {
   const trimmed = password.trim();
   const trimmedEmail = email.trim().toLowerCase();
+  if (!isStaticDemo()) {
+    const data = await fromServer('/auth/signup', sendJson({ email: trimmedEmail, password: trimmed, name }));
+    setAuthToken(data.token);
+    return data.token;
+  }
   try {
     const res = await fetch(`${API_BASE}/auth/signup`, {
       method: "POST",
@@ -117,13 +136,17 @@ export async function signupWithEmail(email: string, password: string, name?: st
 export async function verifyAuth(): Promise<boolean> {
   const token = getAuthToken();
   if (!token) return false;
-  if (token.startsWith('client_session_')) return true;
+  if (token.startsWith('client_session_')) {
+    if (isStaticDemo()) return true;
+    clearAuthToken();
+    return false;
+  }
   try {
     const res = await fetch(`${API_BASE}/auth/me`, {
       headers: { Authorization: `Bearer ${token}` }
     });
     if (!res.ok) {
-      if (res.status === 404) return true; // Static hosting fallback
+      if (res.status === 404 && isStaticDemo()) return true; // demo builds have no server
       clearAuthToken();
       return false;
     }
@@ -133,7 +156,7 @@ export async function verifyAuth(): Promise<boolean> {
     }
     return true;
   } catch {
-    return true; // Static hosting / offline fallback
+    return true; // Offline: stay signed in. The server still checks every request.
   }
 }
 
@@ -149,262 +172,6 @@ export function logout() {
   // Immediately redirect and reload to guarantee clean return to login screen
   window.location.replace('/');
 }
-
-// ==========================================
-// WebAuthn Device Biometric Authentication
-// ==========================================
-
-const BIOMETRIC_CRED_ID_KEY = 'issuetopr_biometric_cred_id';
-
-export function getStoredBiometricCredentialId(): string | null {
-  return localStorage.getItem(BIOMETRIC_CRED_ID_KEY);
-}
-
-export function setStoredBiometricCredentialId(id: string) {
-  localStorage.setItem(BIOMETRIC_CRED_ID_KEY, id);
-}
-
-export function clearStoredBiometricCredentialId() {
-  localStorage.removeItem(BIOMETRIC_CRED_ID_KEY);
-}
-
-export function isSecureContextAvailable(): boolean {
-  if (typeof window === 'undefined') return false;
-  return !!window.isSecureContext;
-}
-
-export function getValidRpId(): string | undefined {
-  if (typeof window === 'undefined') return undefined;
-  const hostname = window.location.hostname;
-  // W3C Web Authentication specification Level 2 & 3 explicitly states:
-  // "An RP ID must be a valid domain string, and cannot be an IP address."
-  const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(hostname) || hostname === '[::1]';
-  if (isIp) {
-    return undefined; // Let browser default to document origin
-  }
-  return hostname || undefined;
-}
-
-export async function isBiometricsSupported(): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  if (!window.isSecureContext) return false;
-  if (!window.PublicKeyCredential) return false;
-  if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') return false;
-  try {
-    return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-  } catch {
-    return false;
-  }
-}
-
-function bufferToBase64Url(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function base64UrlToBuffer(base64Url: string): ArrayBuffer {
-  const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-  const pad = base64.length % 4 === 0 ? '' : '='.repeat(4 - (base64.length % 4));
-  const binary = window.atob(base64 + pad);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-export async function getBiometricStatus(): Promise<{ has_registered_credentials: boolean; registered_count: number }> {
-  try {
-    const res = await fetch(`${API_BASE}/auth/biometric/status`);
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch {
-    // Static hosting fallback
-  }
-  const hasLocal = !!getStoredBiometricCredentialId();
-  return {
-    has_registered_credentials: hasLocal,
-    registered_count: hasLocal ? 1 : 0
-  };
-}
-
-async function fetchOrGenerateChallenge(): Promise<string> {
-  try {
-    const chalRes = await fetch(`${API_BASE}/auth/biometric/challenge`);
-    if (chalRes.ok) {
-      const { challenge } = await chalRes.json();
-      if (challenge) return challenge;
-    }
-  } catch {
-    // Static hosting fallback
-  }
-  // Client-side 32-byte cryptographic challenge
-  const randomBytes = new Uint8Array(32);
-  window.crypto.getRandomValues(randomBytes);
-  return bufferToBase64Url(randomBytes.buffer);
-}
-
-export async function registerDeviceBiometrics(password?: string, deviceName?: string): Promise<string> {
-  if (!navigator.credentials || !navigator.credentials.create) {
-    throw new Error('Biometric authentication is not supported by your browser.');
-  }
-
-  const challenge = await fetchOrGenerateChallenge();
-  const challengeBuffer = base64UrlToBuffer(challenge);
-  const userId = new Uint8Array([1, 5, 3, 4]);
-  const rpId = getValidRpId();
-
-  const credential = await navigator.credentials.create({
-    publicKey: {
-      challenge: challengeBuffer,
-      rp: {
-        name: 'Issue-to-PR Platform',
-        ...(rpId ? { id: rpId } : {}),
-      },
-      user: {
-        id: userId,
-        name: 'admin@issuetopr.local',
-        displayName: 'Platform Admin',
-      },
-      pubKeyCredParams: [
-        { alg: -7, type: 'public-key' },   // ES256
-        { alg: -257, type: 'public-key' }, // RS256
-      ],
-      authenticatorSelection: {
-        authenticatorAttachment: 'platform',
-        userVerification: 'required',
-        residentKey: 'discouraged',
-        requireResidentKey: false,
-      },
-      timeout: 60000,
-    },
-  }) as PublicKeyCredential | null;
-
-  if (!credential) {
-    throw new Error('Biometric registration was cancelled.');
-  }
-
-  const credentialId = bufferToBase64Url(credential.rawId);
-  setStoredBiometricCredentialId(credentialId);
-
-  // Attempt backend registration if available
-  try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const currentToken = getAuthToken();
-    if (currentToken && !currentToken.startsWith('client_session_')) {
-      headers['Authorization'] = `Bearer ${currentToken}`;
-    }
-
-    const regRes = await fetch(`${API_BASE}/auth/biometric/register`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        credential_id: credentialId,
-        device_name: deviceName || (navigator.userAgent.includes('Mac') ? 'MacBook Touch ID' : 'Personal Device'),
-        password: password || undefined,
-      }),
-    });
-
-    if (regRes.ok) {
-      const data = await regRes.json();
-      if (data.token) {
-        setAuthToken(data.token);
-        return data.token;
-      }
-    }
-  } catch {
-    // Static hosting fallback
-  }
-
-  const clientToken = `client_session_${Date.now()}`;
-  setAuthToken(clientToken);
-  return clientToken;
-}
-
-export async function loginWithBiometrics(): Promise<string> {
-  if (!navigator.credentials || !navigator.credentials.get) {
-    throw new Error('Biometric authentication is not supported by your browser.');
-  }
-
-  const storedCredId = getStoredBiometricCredentialId();
-  if (!storedCredId) {
-    throw new Error('NO_DEVICE_CREDENTIAL');
-  }
-
-  const challenge = await fetchOrGenerateChallenge();
-  const rpId = getValidRpId();
-
-  // Explicitly specify transports: ['internal'] and userVerification: 'required'
-  // to invoke the local device sensor (Touch ID / fingerprint) directly without passkey picker
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge: base64UrlToBuffer(challenge),
-      ...(rpId ? { rpId } : {}),
-      allowCredentials: [{
-        id: base64UrlToBuffer(storedCredId),
-        type: 'public-key',
-        transports: ['internal'],
-      }],
-      userVerification: 'required',
-      timeout: 60000,
-    },
-  }) as PublicKeyCredential | null;
-
-  if (!assertion) {
-    throw new Error('Biometric unlock was cancelled.');
-  }
-
-  const credentialId = bufferToBase64Url(assertion.rawId);
-
-  // Attempt verification with backend if available
-  try {
-    const verifyRes = await fetch(`${API_BASE}/auth/biometric/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        credential_id: credentialId,
-        challenge,
-      }),
-    });
-
-    if (verifyRes.ok) {
-      const data = await verifyRes.json();
-      setStoredBiometricCredentialId(credentialId);
-      setAuthToken(data.token);
-      return data.token;
-    }
-  } catch {
-    // Static hosting fallback
-  }
-
-  // Device hardware platform authenticator verified successfully on this device
-  setStoredBiometricCredentialId(credentialId);
-  const clientToken = `client_session_${Date.now()}`;
-  setAuthToken(clientToken);
-  return clientToken;
-}
-
-export async function resetBiometrics(): Promise<void> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-
-  try {
-    await fetch(`${API_BASE}/auth/biometric/reset`, {
-      method: 'POST',
-      headers,
-    });
-  } catch {
-    // Static hosting fallback
-  }
-  clearStoredBiometricCredentialId();
-}
-
 
 async function authedFetch(url: string, init?: RequestInit): Promise<Response> {
   const token = getAuthToken();
@@ -426,6 +193,27 @@ async function authedFetch(url: string, init?: RequestInit): Promise<Response> {
     }
   }
   return res;
+}
+
+const UNREACHABLE = 'Could not reach the server. Check your connection and try again.';
+
+const sendJson = (body: unknown, method = 'POST'): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+/** Asks the real server, and throws with its explanation when it cannot or will not do what was asked. */
+async function fromServer(path: string, init?: RequestInit): Promise<any> {
+  const res = await authedFetch(`${API_BASE}${path}`, init).catch(() => {
+    throw new Error(UNREACHABLE);
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = typeof body?.detail === 'string' ? body.detail : body?.detail?.message;
+    throw new Error(detail || `The server could not do that (error ${res.status}).`);
+  }
+  return body;
 }
 
 const CACHED_ISSUES_KEY = 'issuetopr_cached_issues';
@@ -1113,22 +901,22 @@ export async function fetchIssues(params: {
   sort_by?: string;
   sort_order?: string;
 }): Promise<{ items: Issue[]; total: number; page: number; total_pages: number; coverage_status: any }> {
+  const query = new URLSearchParams();
+  if (params.page) query.set('page', params.page.toString());
+  if (params.page_size) query.set('page_size', params.page_size.toString());
+  if (params.query) query.set('query', params.query);
+  if (params.language) query.set('language', params.language);
+  if (params.repository) query.set('repository', params.repository);
+  if (params.difficulty) query.set('difficulty', params.difficulty);
+  if (params.license_status) query.set('license_status', params.license_status);
+  if (params.unassigned_only !== undefined) query.set('unassigned_only', params.unassigned_only.toString());
+  if (params.availability) query.set('availability', params.availability);
+  if (params.gsoc_only !== undefined) query.set('gsoc_only', params.gsoc_only.toString());
+  if (params.gsoc_org) query.set('gsoc_org', params.gsoc_org);
+  if (params.sort_by) query.set('sort_by', params.sort_by);
+  if (params.sort_order) query.set('sort_order', params.sort_order);
+  if (!isStaticDemo()) return fromServer(`/issues?${query.toString()}`);
   try {
-    const query = new URLSearchParams();
-    if (params.page) query.set('page', params.page.toString());
-    if (params.page_size) query.set('page_size', params.page_size.toString());
-    if (params.query) query.set('query', params.query);
-    if (params.language) query.set('language', params.language);
-    if (params.repository) query.set('repository', params.repository);
-    if (params.difficulty) query.set('difficulty', params.difficulty);
-    if (params.license_status) query.set('license_status', params.license_status);
-    if (params.unassigned_only !== undefined) query.set('unassigned_only', params.unassigned_only.toString());
-    if (params.availability) query.set('availability', params.availability);
-    if (params.gsoc_only !== undefined) query.set('gsoc_only', params.gsoc_only.toString());
-    if (params.gsoc_org) query.set('gsoc_org', params.gsoc_org);
-    if (params.sort_by) query.set('sort_by', params.sort_by);
-    if (params.sort_order) query.set('sort_order', params.sort_order);
-
     const res = await authedFetch(`${API_BASE}/issues?${query.toString()}`);
     if (res.ok) {
       const data = await res.json();
@@ -1170,6 +958,7 @@ export async function fetchIssues(params: {
 }
 
 export async function fetchIssue(id: string): Promise<Issue> {
+  if (!isStaticDemo()) return fromServer(`/issues/${id}`);
   try {
     const res = await authedFetch(`${API_BASE}/issues/${id}`);
     if (res.ok) return await res.json();
@@ -1183,6 +972,7 @@ export async function fetchIssue(id: string): Promise<Issue> {
 }
 
 export async function fetchLiveIssueAvailability(issueId: string): Promise<Issue> {
+  if (!isStaticDemo()) return fromServer(`/issues/${issueId}/live-availability`);
   try {
     const res = await authedFetch(`${API_BASE}/issues/${issueId}/live-availability`);
     if (res.ok) return await res.json();
@@ -1197,6 +987,7 @@ export async function importIssue(url: string): Promise<{
   conditions_checked: any;
   meets_all_conditions: boolean;
 }> {
+  if (!isStaticDemo()) return fromServer('/issues/import', sendJson({ url }));
   try {
     const res = await authedFetch(`${API_BASE}/issues/import`, {
       method: 'POST',
@@ -1293,6 +1084,7 @@ export async function reconcileIssues(purge: boolean = false): Promise<{
   purged: number;
   remaining_open: number;
 }> {
+  if (!isStaticDemo()) return fromServer(`/issues/reconcile${purge ? '?purge=true' : ''}`, { method: 'POST' });
   try {
     const query = new URLSearchParams();
     if (purge) query.set('purge', 'true');
@@ -1320,6 +1112,7 @@ export async function completeIssue(id: string, issueDetails?: Partial<Issue>): 
   issue_id: string;
   issue_number: number;
 }> {
+  if (!isStaticDemo()) return fromServer(`/issues/${id}/complete`, { method: 'POST' });
   // 1. Mark completed in localStorage keys immediately
   markIssueCompletedLocally(issueDetails || id);
 
@@ -1363,6 +1156,7 @@ export async function deleteIssue(id: string): Promise<{
   message: string;
   issue_id: string;
 }> {
+  if (!isStaticDemo()) return fromServer(`/issues/${id}`, { method: 'DELETE' });
   try {
     const res = await authedFetch(`${API_BASE}/issues/${id}`, {
       method: 'DELETE',
@@ -1385,6 +1179,7 @@ export async function clearInboxIssues(): Promise<{
   message: string;
   deleted_count: number;
 }> {
+  if (!isStaticDemo()) return fromServer('/issues/clear-inbox', { method: 'POST' });
   try {
     const res = await authedFetch(`${API_BASE}/issues/clear-inbox`, {
       method: 'POST',
@@ -1414,6 +1209,7 @@ export async function triggerDiscoverySync(language?: string, forceRefresh: bool
 }
 
 export async function fetchDiscoveryStatus(): Promise<DiscoveryStatus> {
+  if (!isStaticDemo()) return fromServer('/discovery/status');
   try {
     const res = await authedFetch(`${API_BASE}/discovery/status`);
     if (res.ok) return await res.json();
@@ -1452,6 +1248,7 @@ export async function getCronStatus(): Promise<{
   last_issues_synced: number;
   last_issues_pruned: number;
 }> {
+  if (!isStaticDemo()) return fromServer('/discovery/cron-status');
   try {
     const res = await authedFetch(`${API_BASE}/discovery/cron-status`);
     if (res.ok) {
@@ -1497,6 +1294,7 @@ export async function triggerCronRunNow(): Promise<{
   last_issues_synced: number;
   last_issues_pruned: number;
 }> {
+  if (!isStaticDemo()) return fromServer('/discovery/cron-run-now', { method: 'POST' });
   try {
     const res = await authedFetch(`${API_BASE}/discovery/cron-run-now`, {
       method: 'POST',
@@ -1521,15 +1319,18 @@ export async function triggerCronRunNow(): Promise<{
 }
 
 export async function selectIssue(issueId: string): Promise<Task> {
-  try {
+  if (!isStaticDemo()) {
     const res = await authedFetch(`${API_BASE}/tasks/select`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ issue_id: issueId }),
     });
-    if (res.ok) return await res.json();
-  } catch {
-    // Hosted Vercel fallback
+    if (!res.ok) {
+      const { detail } = await res.json().catch(() => ({ detail: undefined }));
+      const message = typeof detail === 'string' ? detail : detail?.message || 'The server could not add this issue.';
+      throw Object.assign(new Error(message), { status: res.status });
+    }
+    return res.json();
   }
 
   const cachedIssues = getCachedIssues();
@@ -1578,38 +1379,26 @@ export async function selectIssue(issueId: string): Promise<Task> {
 }
 
 export async function fetchTasks(state?: string): Promise<Task[]> {
+  const query = state ? `?state=${encodeURIComponent(state)}` : '';
+  let failure: unknown;
   try {
-    const query = state ? `?state=${encodeURIComponent(state)}` : '';
-    const res = await authedFetch(`${API_BASE}/tasks${query}`);
-    if (res.ok) {
-      const serverTasks: Task[] = await res.json();
-      const local = localStorage.getItem('issuetopr_tasks');
-      if (local) {
-        try {
-          const localTasks: Task[] = JSON.parse(local);
-          const prUrls = new Set(serverTasks.map(t => t.pr_url || t.id));
-          for (const lt of localTasks) {
-            const key = lt.pr_url || lt.id;
-            if (key && !prUrls.has(key)) {
-              serverTasks.push(lt);
-              prUrls.add(key);
-            }
-          }
-        } catch {}
-      }
-      try {
-        localStorage.setItem('issuetopr_tasks', JSON.stringify(serverTasks));
-      } catch {}
-      return serverTasks;
-    }
-  } catch {
-    // Hosted Vercel fallback
+    const serverTasks: Task[] = await fromServer(`/tasks${query}`);
+    try {
+      localStorage.setItem('issuetopr_tasks', JSON.stringify(serverTasks));
+    } catch {}
+    return serverTasks;
+  } catch (err) {
+    failure = err;
   }
+  // The server is the source of truth; the saved copy is only for when it cannot be reached.
   const local = localStorage.getItem('issuetopr_tasks');
-  return local ? JSON.parse(local) : [];
+  if (isStaticDemo()) return local ? JSON.parse(local) : [];
+  if (local && (failure as Error).message === UNREACHABLE) return JSON.parse(local);
+  throw failure;
 }
 
 export async function fetchTask(taskId: string): Promise<Task> {
+  if (!isStaticDemo()) return fromServer(`/tasks/${taskId}`);
   try {
     const res = await authedFetch(`${API_BASE}/tasks/${taskId}`);
     if (res.ok) return await res.json();
@@ -1765,6 +1554,7 @@ export async function cancelTask(taskId: string): Promise<Task> {
 }
 
 export async function syncPRStatus(taskId: string): Promise<Task> {
+  if (!isStaticDemo()) return fromServer(`/tasks/${taskId}/pr/sync`, { method: 'POST' });
   try {
     const res = await authedFetch(`${API_BASE}/tasks/${taskId}/pr/sync`, {
       method: 'POST',
@@ -1806,6 +1596,13 @@ export async function syncPRStatus(taskId: string): Promise<Task> {
 }
 
 export async function fetchSettings(): Promise<PlatformSettings> {
+  if (!isStaticDemo()) {
+    const data = await fromServer('/settings');
+    if (data.github_username && data.github_username !== 'admin') {
+      try { localStorage.setItem('issuetopr_gh_user', data.github_username); } catch {}
+    }
+    return data;
+  }
   try {
     const res = await authedFetch(`${API_BASE}/settings`);
     if (res.ok) {
@@ -1836,6 +1633,11 @@ export async function fetchSettings(): Promise<PlatformSettings> {
 }
 
 export async function updateSettings(settings: Partial<PlatformSettings> & Record<string, any>): Promise<PlatformSettings> {
+  if (!isStaticDemo()) {
+    const saved = await fromServer('/settings', sendJson(settings, 'PUT'));
+    if (settings.github_username) localStorage.setItem('issuetopr_gh_user', settings.github_username);
+    return saved;
+  }
   if (settings.github_token) {
     localStorage.setItem('issuetopr_github_token', settings.github_token);
   }
@@ -1927,10 +1729,11 @@ function saveLocalTasks(tasks: Task[]) {
 }
 
 export async function fetchAuditLogs(taskId?: string, action?: string): Promise<AuditLog[]> {
+  const query = new URLSearchParams();
+  if (taskId) query.set('task_id', taskId);
+  if (action) query.set('action', action);
+  if (!isStaticDemo()) return fromServer(`/audit-logs?${query.toString()}`);
   try {
-    const query = new URLSearchParams();
-    if (taskId) query.set('task_id', taskId);
-    if (action) query.set('action', action);
     const res = await authedFetch(`${API_BASE}/audit-logs?${query.toString()}`);
     if (res.ok) {
       const data = await res.json();
@@ -1943,6 +1746,7 @@ export async function fetchAuditLogs(taskId?: string, action?: string): Promise<
 }
 
 export async function clearAuditLogs(): Promise<{ status: string; cleared: number }> {
+  if (!isStaticDemo()) return fromServer('/audit-logs', { method: 'DELETE' });
   try {
     const res = await authedFetch(`${API_BASE}/audit-logs`, {
       method: 'DELETE',
@@ -1959,6 +1763,7 @@ export async function clearAuditLogs(): Promise<{ status: string; cleared: numbe
 }
 
 export async function deleteAuditLog(logId: string): Promise<{ status: string; deleted_id: string }> {
+  if (!isStaticDemo()) return fromServer(`/audit-logs/${logId}`, { method: 'DELETE' });
   try {
     const res = await authedFetch(`${API_BASE}/audit-logs/${logId}`, {
       method: 'DELETE',
@@ -1976,6 +1781,7 @@ export async function deleteAuditLog(logId: string): Promise<{ status: string; d
 }
 
 export async function trackItem(url: string): Promise<Task> {
+  if (!isStaticDemo()) return fromServer('/tracker/track', sendJson({ url }));
   try {
     const res = await authedFetch(`${API_BASE}/tracker/track`, {
       method: 'POST',
@@ -2096,6 +1902,7 @@ export async function trackItem(url: string): Promise<Task> {
 }
 
 export async function syncAllTracker(): Promise<{ status: string; synced_prs: number; synced_issues: number; total_active: number }> {
+  if (!isStaticDemo()) return fromServer('/tracker/sync-all', { method: 'POST' });
   try {
     const res = await authedFetch(`${API_BASE}/tracker/sync-all`, {
       method: 'POST',
@@ -2163,6 +1970,7 @@ export async function syncAllTracker(): Promise<{ status: string; synced_prs: nu
 }
 
 export async function untrackItem(taskId: string): Promise<{ status: string; message: string }> {
+  if (!isStaticDemo()) return fromServer(`/tracker/${taskId}`, { method: 'DELETE' });
   try {
     const res = await authedFetch(`${API_BASE}/tracker/${taskId}`, {
       method: 'DELETE',
@@ -2185,6 +1993,7 @@ export async function fetchTrackerStats(): Promise<{
   prs_changes_requested: number;
   issues_tracked: number;
 }> {
+  if (!isStaticDemo()) return fromServer('/tracker/stats');
   try {
     const res = await authedFetch(`${API_BASE}/tracker/stats`);
     if (res.ok) return await res.json();
@@ -2204,6 +2013,7 @@ export async function fetchTrackerStats(): Promise<{
 }
 
 export async function removeAllTracked(scope: 'all' | 'merged' | 'issues' | 'prs' = 'all'): Promise<{ status: string; removed: number; scope: string }> {
+  if (!isStaticDemo()) return fromServer(`/tracker/all?scope=${scope}`, { method: 'DELETE' });
   try {
     const res = await authedFetch(`${API_BASE}/tracker/all?scope=${scope}`, {
       method: 'DELETE',
@@ -2234,6 +2044,12 @@ export async function importAuthorPRs(username?: string): Promise<{
   imported: number;
   tasks?: Task[];
 }> {
+  if (!isStaticDemo()) {
+    // With no name given, the server uses the one saved in Settings.
+    const name = username?.trim() || localStorage.getItem('issuetopr_gh_user');
+    const query = name ? `?username=${encodeURIComponent(name)}` : '';
+    return fromServer(`/tracker/import-author${query}`, { method: 'POST' });
+  }
   let targetUser = username?.trim();
   if (!targetUser) {
     targetUser = localStorage.getItem('issuetopr_gh_user') || 'user';
@@ -2396,6 +2212,7 @@ export async function importAuthorPRs(username?: string): Promise<{
 // ==========================================
 
 export async function getRunners(): Promise<Runner[]> {
+  if (!isStaticDemo()) return fromServer('/runners');
   try {
     const res = await authedFetch(`${API_BASE}/runners`);
     if (res.ok) {
@@ -2424,28 +2241,20 @@ export async function getRunners(): Promise<Runner[]> {
 
 export async function registerRunner(name: string, os_info?: string): Promise<{ runner: Runner; runner_token: string }> {
   try {
-    const res = await authedFetch(`${API_BASE}/runners/register`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
+    const data = await fromServer('/runners/register', sendJson({ name, os_info: os_info || navigator.userAgent }));
+    return {
+      runner: {
+        id: data.runner_id,
+        name: data.name,
+        os_info: os_info || navigator.userAgent,
+        status: 'online',
+        is_active: true,
+        created_at: new Date().toISOString()
       },
-      body: JSON.stringify({ name, os_info: os_info || navigator.userAgent })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        runner: {
-          id: data.runner_id,
-          name: data.name,
-          os_info: os_info || navigator.userAgent,
-          status: 'online',
-          is_active: true,
-          created_at: new Date().toISOString()
-        },
-        runner_token: data.runner_token
-      };
-    }
+      runner_token: data.runner_token
+    };
   } catch (err) {
+    if (!isStaticDemo()) throw err;
     console.warn("API runner register failed, creating local demo runner:", err);
   }
 
@@ -2467,6 +2276,10 @@ export async function registerRunner(name: string, os_info?: string): Promise<{ 
 }
 
 export async function deleteRunner(runnerId: string): Promise<void> {
+  if (!isStaticDemo()) {
+    await fromServer(`/runners/${runnerId}`, { method: 'DELETE' });
+    return;
+  }
   try {
     await authedFetch(`${API_BASE}/runners/${runnerId}`, {
       method: 'DELETE'
@@ -2569,9 +2382,9 @@ export async function fetchUpiConfig(): Promise<UpiConfig> {
     console.warn("fetchUpiConfig error:", err);
   }
   return {
-    upi_vpa: '8116710520@ibl',
-    payee_name: 'Pushkar Shahi',
-    qr_image_url: '/phonepe-upi-qr.jpg',
+    upi_vpa: '',
+    payee_name: '',
+    qr_image_url: '',
     currency: 'INR',
     currency_symbol: '₹',
     suggested_support_amounts: [49, 100, 250, 500],
@@ -2749,70 +2562,6 @@ export async function testSSOConnection(payload: {
     throw new Error(err.detail || 'Failed to test SSO connection');
   }
   return await res.json();
-}
-
-export interface SSOLookupResult {
-  configured: boolean;
-  domain: string;
-  organization_name?: string;
-  organization_slug?: string;
-  provider?: string;
-  protocol?: string;
-  login_url?: string;
-  demo_available?: boolean;
-  message?: string;
-}
-
-export async function lookupSSODomain(emailOrDomain: string): Promise<SSOLookupResult> {
-  const res = await fetch(`${API_BASE}/auth/sso/lookup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email_or_domain: emailOrDomain })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'SSO domain lookup failed');
-  }
-  return await res.json();
-}
-
-export async function loginWithSSO(payload: {
-  email: string;
-  organization_slug?: string;
-  provider?: string;
-  demo_mode?: boolean;
-}): Promise<{ token: string; user: string; organization: string }> {
-  const res = await fetch(`${API_BASE}/auth/sso/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Enterprise SSO authentication failed');
-  }
-  const data = await res.json();
-  if (data.token) {
-    setAuthToken(data.token);
-  }
-  return data;
-}
-
-export async function devGitHubLogin(username: string): Promise<any> {
-  const res = await fetch(`${API_BASE}/auth/github/dev-login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Developer GitHub login failed');
-  }
-  const data = await res.json();
-  if (data.token) {
-    setAuthToken(data.token);
-  }
-  return data;
 }
 
 export async function fetchOrganizations(): Promise<Organization[]> {
@@ -3108,25 +2857,8 @@ export async function addOrganizationByUrl(url: string, custom_name?: string): P
 }
 
 // ==============================================================================
-// Multi-Provider Sign-In APIs (Google, GitLab, Passwordless Email)
+// Google Sign-In API
 // ==============================================================================
-
-export async function devGoogleLogin(email: string = 'pushkar.shahi@gmail.com', name: string = 'Pushkar Shahi'): Promise<any> {
-  const res = await fetch(`${API_BASE}/auth/google/dev-login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, name })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Google sign-in failed');
-  }
-  const data = await res.json();
-  if (data.token) {
-    setAuthToken(data.token);
-  }
-  return data;
-}
 
 export async function verifyGoogleCredential(credential: string): Promise<any> {
   const res = await fetch(`${API_BASE}/auth/google/verify-credential`, {
@@ -3137,53 +2869,6 @@ export async function verifyGoogleCredential(credential: string): Promise<any> {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Google credential verification failed');
-  }
-  const data = await res.json();
-  if (data.token) {
-    setAuthToken(data.token);
-  }
-  return data;
-}
-
-export async function devGitLabLogin(username: string = 'Pushkar-Shahi', name: string = 'Pushkar Shahi'): Promise<any> {
-  const res = await fetch(`${API_BASE}/auth/gitlab/dev-login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, name })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'GitLab sign-in failed');
-  }
-  const data = await res.json();
-  if (data.token) {
-    setAuthToken(data.token);
-  }
-  return data;
-}
-
-export async function requestEmailCode(email: string): Promise<{ success: boolean; message: string; dev_code?: string }> {
-  const res = await fetch(`${API_BASE}/auth/email/request-code`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to request email code');
-  }
-  return await res.json();
-}
-
-export async function verifyEmailCode(email: string, code: string): Promise<any> {
-  const res = await fetch(`${API_BASE}/auth/email/verify-code`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, code })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Invalid or expired email code');
   }
   const data = await res.json();
   if (data.token) {
