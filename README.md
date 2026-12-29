@@ -90,7 +90,8 @@ Full architectural specifications and contracts are located in the [`docs/`](./d
 Run the startup script from the project root:
 
 ```bash
-cd issue-to-pr-platform
+git clone https://github.com/Pushkar-Shahi/Gsoc_pr_tracker.git
+cd Gsoc_pr_tracker
 ./start.sh
 ```
 
@@ -120,11 +121,11 @@ This script:
 Run the complete backend test suite:
 
 ```bash
-cd issue-to-pr-platform
+cd Gsoc_pr_tracker
 PYTHONPATH=backend ./backend/.venv/bin/pytest tests -v
 ```
 
-All 15 unit and integration tests verify:
+The unit and integration suites cover the following areas (see the current workflow for the actual test count):
 - **Phase 1**: Explainable ranking calculations, toolbox skill matching, blocker labels, and discoverability without hidden results.
 - **Phase 2**: Policy inspector classification (`READY_TO_WORK`, `ASSIGNMENT_REQUEST_REQUIRED`, `BLOCKED`, `POLICY_REVIEW_REQUIRED`) and draft request approvals.
 - **Phase 3**: Git diff secret scanner detecting RSA keys, GitHub PATs, AWS keys, JWTs, and prohibited `.env` files.
@@ -133,6 +134,8 @@ All 15 unit and integration tests verify:
 - **Background Worker**: Async background service managing scheduled discovery and persistent PR tracking loops.
 
 ---
+
+The repository's [CI workflow](.github/workflows/ci.yml) checks backend tests, frontend build and Docker startup. Use the [Actions tab](https://github.com/Pushkar-Shahi/Gsoc_pr_tracker/actions) to verify the current run; test counts may change.
 
 ## 6. Directory Structure
 
