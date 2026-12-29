@@ -54,3 +54,9 @@ yarn-error.log*
 # Promo & Media assets
 promo/
 
+# Local SQLite runtime state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
